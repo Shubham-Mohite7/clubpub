@@ -26,7 +26,7 @@ Stand: 2026-12-12 · Autor: Andreas
 | 2026-12-12 | §5.2      | `GET /healthz`, `/static/…`, `/tiles/saarland.pmtiles` ergänzt; Content Negotiation nach AP §3.2 präzisiert. |
 | 2026-12-12 | §5.3      | Tabellen- und Spaltennamen auf Englisch; Tabellen `instance` und `received_activity` neu; `actor` umfasst Verein und Relay; `delivery_job` mit signierendem Actor und letztem Fehler. |
 | 2026-12-12 | §5.5      | HTTP Signatures und Digest als [Konv] gekennzeichnet. |
-| 2026-12-12 | §5.7      | Konfigurationsfelder präzisiert. |
+| 2026-12-12 | §5.7      | Konfigurationsfelder präzisiert, `debug` für die Entwicklung. |
 
 ### 0.3 Offene Fragen
 
@@ -266,8 +266,10 @@ werden ebenso signiert [Konv].
   Admin-E-Mail), eine SQLite-Datei; TLS über einen Reverse Proxy wie Caddy.
   Konfiguration im TOML-Format: `domain`, `listen` (Adresse und Port),
   `data_dir` (enthält `clubpub.sqlite` und `saarland.pmtiles`), `admin_email`,
-  optional `[smtp]` (host, port, username, password, from). Pfad per
-  Kommandozeilenargument, Standard `config.toml`.
+  optional `[smtp]` (host, port, username, password, from) und `debug`
+  (Standard `false`; erlaubt Föderation über `http` und mit `localhost`, nur für
+  die Entwicklung). `domain` ist ein reiner Hostname ohne Schema und Port. Pfad
+  per Kommandozeilenargument, Standard `config.toml`.
 - Backup: SQLite-Online-Backup in eine Datei, dazu die Kachel-Datei.
 - Datenschutz: kein Tracking, keine externen Skripte, IP-Logs höchstens 7 Tage.
 

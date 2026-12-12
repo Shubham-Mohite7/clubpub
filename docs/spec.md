@@ -21,6 +21,22 @@ Stand: 2026-12-12 · Autor: Andreas
 | Datum      | Abschnitt | Änderung |
 |------------|-----------|----------|
 | 2026-12-12 | alle      | Übernahme aus dem Claude-Docs-Dokument, Abschnitte nummeriert, Akzeptanzkriterien mit IDs (AK-01 …). |
+| 2026-12-12 | §0.3      | Offene Fragen ergänzt. |
+| 2026-12-12 | §2.2      | axum 0.7 (von `activitypub_federation` 0.6.6 vorgegeben); Kachel-Datei wird nicht eingebettet. |
+| 2026-12-12 | §5.2      | `GET /healthz`, `/static/…`, `/tiles/saarland.pmtiles` ergänzt; Content Negotiation nach AP §3.2 präzisiert. |
+| 2026-12-12 | §5.3      | Tabellen- und Spaltennamen auf Englisch; Tabellen `instance` und `received_activity` neu; `actor` umfasst Verein und Relay; `delivery_job` mit signierendem Actor und letztem Fehler. |
+| 2026-12-12 | §5.5      | HTTP Signatures und Digest als [Konv] gekennzeichnet. |
+| 2026-12-12 | §5.7      | Konfigurationsfelder präzisiert. |
+
+### 0.3 Offene Fragen
+
+- **Q-01 Zusagen im MVP?** Die Projektbeschreibung nennt „Mastodon- und
+  Mobilizon-Nutzer können Vereinen folgen und Events zusagen“. Laut §4 sind
+  Zusagen (`Join`, Platzlimit, Warteliste) erst Phase 2; im MVP gilt
+  `joinMode: external` (§5.4). Bis zur Entscheidung gilt §4.
+- **Q-02 Markenrecherche** „ClubPub“ bei DPMA und EUIPO steht aus (§1).
+- **Q-03 Zurückstellen von Servern** mit dauerhaften Fehlern (§5.6): Schwellwert
+  und Dauer sind noch festzulegen.
 
 ## 1. Kurzfazit
 
@@ -56,13 +72,15 @@ Vergleich als Begründung stehen.
 
 ### 2.2 Rust-Stack
 
-- **Web:** axum mit `activitypub_federation` 0.6.x für Signaturen, WebFinger und
-  Inbox-Verarbeitung. Lizenz der Bibliothek vor dem Start prüfen (AGPL-kompatibel).
+- **Web:** axum 0.7 mit `activitypub_federation` 0.6.x für Signaturen, WebFinger und
+  Inbox-Verarbeitung. Die Bibliothek bindet axum 0.7 ein; ein Wechsel auf axum 0.8
+  erst mit einer stabilen Bibliotheksversion, die es unterstützt. Lizenz der
+  Bibliothek: AGPL-3.0, geprüft in ADR 0003.
 - **Objekte:** Eigene serde-Structs für Group, Event (FEP-8a8e plus
   Mobilizon-Felder) und Note; beim Empfang tolerant parsen (`#[serde(default)]`,
   unbekannte Felder ignorieren).
 - **Zustellung:** Die Queue der Bibliothek hält Aufträge im Speicher. Für den MVP
-  stattdessen eine eigene Tabelle `zustellungen` in SQLite und Versand per
+  stattdessen eine eigene Tabelle `delivery_job` (§5.3) in SQLite und Versand per
   `SendActivityTask`, damit nach einem Neustart nichts verloren geht.
 - **Datenbank:** SQLite im WAL-Modus über sqlx (zur Kompilierzeit geprüfte
   Abfragen), Postgres später optional.
@@ -70,7 +88,9 @@ Vergleich als Begründung stehen.
 - **Karte:** MapLibre GL JS mit einer selbst gehosteten PMTiles-Datei nur für das
   Saarland, kein Tile-Server nötig.
 - **Auslieferung:** eine statische Binary (musl), Templates und statische Dateien
-  eingebettet.
+  (CSS, JS, MapLibre) eingebettet. Ausgenommen ist die Kachel-Datei
+  (`saarland.pmtiles`, mehrere hundert MB): Sie liegt im Datenverzeichnis, wird mit
+  HTTP-Range-Anfragen ausgeliefert und separat gesichert (§5.7).
 
 ## 3. Performance
 
@@ -132,9 +152,10 @@ werden.
 
 | Pfad | Zweck |
 |---|---|
-| `GET /.well-known/webfinger` | `acct:slug@domain` auflösen [Konv] |
+| `GET /healthz` | Betriebsprüfung für Reverse Proxy und Container: `200 OK`, Text `ok`, prüft die Datenbankverbindung |
+| `GET /.well-known/webfinger` | `acct:slug@domain` auflösen, RFC 7033 [Konv] |
 | `GET /.well-known/nodeinfo`, `/nodeinfo/2.1` | Software-Info [Konv] |
-| `GET /v/{slug}` | Verein: HTML oder AS2-JSON per Content Negotiation (`application/activity+json`) |
+| `GET /v/{slug}` | Verein: HTML oder AS2-JSON per Content Negotiation (siehe unten) |
 | `POST /v/{slug}/inbox` | Inbox des Vereins [Spec] |
 | `GET /v/{slug}/outbox` | Outbox als `OrderedCollection`, seitenweise [Spec] |
 | `GET /v/{slug}/followers`, `/following` | Nur `totalItems`, keine Liste (Datenschutz) |
@@ -143,20 +164,39 @@ werden.
 | `GET /e/{uuid}`, `GET /n/{uuid}` | Termin bzw. Mitteilung, HTML oder AS2 |
 | `GET /v/{slug}.ics`, `/v/{slug}.rss`, `/termine.ics` | Feeds |
 | `GET /karte.geojson` | Vereine und kommende Termine für die Karte |
+| `GET /` | Startseite mit Karte und Liste |
+| `GET /static/{pfad}` | Eingebettete statische Dateien (CSS, JS, MapLibre GL JS, pmtiles.js) |
+| `GET /tiles/saarland.pmtiles` | Kachel-Datei aus dem Datenverzeichnis, mit HTTP-Range-Unterstützung |
+
+**Content Negotiation [Spec 3.2]:** Enthält der `Accept`-Header
+`application/ld+json; profile="https://www.w3.org/ns/activitystreams"` oder
+`application/activity+json`, wird das AS2-Objekt mit
+`Content-Type: application/activity+json` ausgeliefert, sonst HTML. Das gilt für
+`/v/{slug}`, `/e/{uuid}`, `/n/{uuid}` und `/relay`.
 
 ### 5.3 Datenmodell (SQLite)
 
-| Tabelle | Wichtige Felder |
-|---|---|
-| `vereine` | id, slug (unveränderlich), name, summary, kategorie, register_nr, website, strasse, plz, ort, lat, lon, osm_ref, status (pending, active, suspended), privkey, pubkey |
-| `konten` | id, verein_id, email, pw_hash, ist_admin |
-| `termine` | uuid, verein_id, name, inhalt, start, ende, zeitzone, ganztags, status (scheduled, cancelled, postponed), Ortsfelder, published, updated, deleted |
-| `mitteilungen` | uuid, verein_id, inhalt, in_reply_to, published, deleted |
-| `remote_actors` | id (URI), inbox, shared_inbox, pubkey, fetched_at |
-| `follower` | lokaler_actor (Verein oder Relay), remote_actor_id, follow_activity_id |
-| `posteingang` | activity_id (eindeutig), verein_id, typ, actor, object_json, gelesen |
-| `zustellungen` | id, ziel_inbox, payload, versuche, naechster_versuch, status |
-| `meldungen`, `domain_blocks` | Moderation |
+Tabellen- und Spaltennamen sind englisch. Zeitpunkte als RFC-3339-Text in UTC.
+
+| Tabelle | Wichtige Felder | Migration |
+|---|---|---|
+| `instance` | id (immer 1), domain, name, description, created_at | 1 |
+| `actor` | id, kind (`group` = Verein, `relay`), slug (unveränderlich), ap_id, name, summary, category, register_nr, website, street, postal_code, locality, lat, lon, osm_ref, status (pending, active, suspended), private_key_pem, public_key_pem, created_at, updated_at | 1 |
+| `event` | uuid, actor_id, name, content, start_time, end_time, timezone, all_day, status (scheduled, cancelled, postponed), location_name, street, postal_code, locality, lat, lon, published, updated, deleted | 1 |
+| `follower` | id, local_actor_id (Verein oder Relay), remote_actor_id (URI), follow_activity_id, created_at | 1 |
+| `delivery_job` | id, actor_id (signierender Actor), inbox_url, payload, attempts, next_attempt_at, status (pending, done, failed), last_error, created_at | 1 |
+| `account` | id, actor_id, email, pw_hash, is_admin | später |
+| `note` | uuid, actor_id, content, in_reply_to, published, deleted | später |
+| `remote_actor` | id (URI), inbox, shared_inbox, public_key_pem, fetched_at | später |
+| `inbox_item` | activity_id (eindeutig), actor_id, kind, remote_actor, object_json, read | später |
+| `received_activity` | activity_id (eindeutig), received_at – Duplikaterkennung (§5.5) | später |
+| `report`, `domain_block` | Moderation | später |
+
+Zuordnung zu den früheren deutschen Namen: `vereine` → `actor` (kind `group`),
+`konten` → `account`, `termine` → `event`, `mitteilungen` → `note`,
+`remote_actors` → `remote_actor`, `follower` → `follower`, `posteingang` →
+`inbox_item`, `zustellungen` → `delivery_job`, `meldungen` → `report`,
+`domain_blocks` → `domain_block`.
 
 ### 5.4 Ausgehende Objekte
 
@@ -201,10 +241,16 @@ vom Typ `Image` (bricht Mobilizon); Banner später erst nach Test.
 | `Flag` | Verein oder Objekt | In die Moderationsliste |
 | alles andere | – | Mit 202 annehmen und verwerfen |
 
-**Eingang immer:** Signatur prüfen (draft-cavage, rsa-sha256), keyId-Besitzer muss
-dem `actor` der Activity entsprechen, Digest prüfen, `Date` in einem engen
-Zeitfenster, Domain-Blockliste anwenden, Duplikate über `id` verwerfen, dann
+**Eingang immer:** Signatur prüfen (HTTP Signatures nach
+draft-cavage-http-signatures-12, rsa-sha256 [Konv]), keyId-Besitzer muss dem
+`actor` der Activity entsprechen, `Digest`-Header prüfen [Konv], `Date` in einem
+engen Zeitfenster, Domain-Blockliste anwenden, Duplikate über `id` verwerfen, dann
 `202 Accepted` und asynchron verarbeiten.
+
+Hinweis: ActivityPub selbst schreibt kein Authentifizierungsverfahren vor
+[Spec B.1]. HTTP Signatures sind eine Mastodon-Konvention, ohne die keine
+Föderation mit Mastodon und Mobilizon möglich ist. Ausgehende Zustellungen (§5.6)
+werden ebenso signiert [Konv].
 
 ### 5.6 Zustellung
 
@@ -218,6 +264,10 @@ Zeitfenster, Domain-Blockliste anwenden, Duplikate über `id` verwerfen, dann
 
 - Eine Binary, eine Konfigurationsdatei (Domain, Datenpfad, SMTP optional,
   Admin-E-Mail), eine SQLite-Datei; TLS über einen Reverse Proxy wie Caddy.
+  Konfiguration im TOML-Format: `domain`, `listen` (Adresse und Port),
+  `data_dir` (enthält `clubpub.sqlite` und `saarland.pmtiles`), `admin_email`,
+  optional `[smtp]` (host, port, username, password, from). Pfad per
+  Kommandozeilenargument, Standard `config.toml`.
 - Backup: SQLite-Online-Backup in eine Datei, dazu die Kachel-Datei.
 - Datenschutz: kein Tracking, keine externen Skripte, IP-Logs höchstens 7 Tage.
 

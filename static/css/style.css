@@ -1,0 +1,60 @@
+/* ClubPub – Basisstil. Keine externen Schriften oder Skripte (Spec §5.7). */
+:root {
+  --fg: #1d2327;
+  --bg: #ffffff;
+  --muted: #5f6b73;
+  --accent: #005ea8;
+  --border: #d8dde1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e8ecef;
+    --bg: #14181b;
+    --muted: #9aa6ae;
+    --accent: #6cb4ff;
+    --border: #2c3338;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  line-height: 1.5;
+}
+
+a { color: var(--accent); }
+
+.site-header, .site-footer {
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.site-footer {
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.brand { font-weight: 700; text-decoration: none; }
+.instance { color: var(--muted); }
+
+main { max-width: 72rem; margin: 0 auto; padding: 1rem; }
+
+.map {
+  width: 100%;
+  height: 60vh;
+  min-height: 20rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.empty { color: var(--muted); }

@@ -21,7 +21,7 @@ Stand: 2026-12-12 · Autor: Andreas
 | Datum      | Abschnitt | Änderung |
 |------------|-----------|----------|
 | 2026-12-12 | alle      | Übernahme aus dem Claude-Docs-Dokument, Abschnitte nummeriert, Akzeptanzkriterien mit IDs (AK-01 …). |
-| 2026-12-12 | §0.3      | Offene Fragen ergänzt. |
+| 2026-12-12 | §0.3      | Offene Fragen ergänzt (Q-01 bis Q-04). |
 | 2026-12-12 | §2.2      | axum 0.7 (von `activitypub_federation` 0.6.6 vorgegeben); Kachel-Datei wird nicht eingebettet. |
 | 2026-12-12 | §5.2      | `GET /healthz`, `/static/…`, `/tiles/saarland.pmtiles` ergänzt; Content Negotiation nach AP §3.2 präzisiert. |
 | 2026-12-12 | §5.3      | Tabellen- und Spaltennamen auf Englisch; Tabellen `instance` und `received_activity` neu; `actor` umfasst Verein und Relay; `delivery_job` mit signierendem Actor und letztem Fehler. |
@@ -37,6 +37,9 @@ Stand: 2026-12-12 · Autor: Andreas
 - **Q-02 Markenrecherche** „ClubPub“ bei DPMA und EUIPO steht aus (§1).
 - **Q-03 Zurückstellen von Servern** mit dauerhaften Fehlern (§5.6): Schwellwert
   und Dauer sind noch festzulegen.
+- **Q-04 Filterparameter** für Karte und Liste (§4 F-04, §5.2 `/karte.geojson`):
+  Namen und Format der Parameter für Kategorie, Ort und Datum sind festzulegen,
+  bevor AK-07 vollständig getestet werden kann.
 
 ## 1. Kurzfazit
 

@@ -12,7 +12,7 @@ Einzeltest schreiben) → Code. Status: `[ ]` offen, `[~]` Gerüst/Stub vorhande
 - [x] Erstes Schema: `instance`, `actor`, `event`, `follower`, `delivery_job` – §5.3
 - [~] WebFinger-Stub (Parsen von `acct:`, noch keine Actor-Suche) – §5.2
 - [ ] Lizenzprüfung der Abhängigkeiten automatisieren (`cargo deny`) – §2.2, ADR 0003
-- [ ] Offene Fragen Q-01 bis Q-03 klären – §0.3
+- [ ] Offene Fragen Q-01 bis Q-04 klären – §0.3
 
 ## 1. MVP-Features (§4)
 

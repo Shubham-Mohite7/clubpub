@@ -14,25 +14,30 @@ spec revision 2, `[x]` done.
 - [ ] Automate dependency licence check (`cargo deny`) – §2.2, ADR 0003
 - [ ] Q-02 trademark search; Q-05 UI stack; Q-06 operator; Q-07 categories; Q-08 interop test environment – §0.3
 - [ ] Verify the Docker build and the static musl binary; `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1
-- [ ] Remove HTML, templates and embedded static files from the backend
+- [x] Remove HTML, templates and embedded static files from the backend
       (`templates/`, `static/`, `web::assets`, `web::templates`, `askama`,
-      `rust-embed`); move them to the web UI repository – ADR 0009, §2.2
+      `rust-embed`); they move to the web UI repository – ADR 0009, §2.2
 - [ ] Introduce a `domain` layer between API/federation and `db` – ADR 0009
-- [ ] Migration 2: columns and tables of §5.3 revision 2, seed the relay actor – §5.3
+- [~] Migration 2: actor part done (status values, new columns, nullable
+      `private_key_pem`, `instance.default_timezone`, relay row created at
+      startup); the remaining tables/columns of §5.3 revision 2 follow with
+      their features – §5.3
 
 ## 1. MVP features (§4)
 
 ### F-01 Club as Group actor, followable from Mastodon and Mobilizon – §5.2, §5.4.1, §5.5
 
-- [~] Group object: add `url`, `webfinger`, `published`, `following`,
+- [x] Group object per §5.4.1: `url`, `webfinger`, `published`, `following`,
       `manuallyApprovesFollowers`, `discoverable`, `indexable`, `openness`,
-      `attachment`, extended `@context` – §5.4.1
+      `attachment` PropertyValues, extended `@context` – §5.4.1
 - [x] RSA 2048 key pair on actor creation (`db::actors::insert_club`) – §5.3
-- [~] `GET /v/{slug}`: replace the HTML page by `303` to `[web] club`; `410`
-      for suspended/deleted – §5.2 → **AC-18**
-- [~] WebFinger: add `profile-page` link; `404` also for rejected/deleted – §5.2
-- [~] NodeInfo: `Content-Type: application/json` for the links document, FEP-2677
-      relay link, `openRegistrations` from config – §5.2 → **AC-11**
+- [x] `GET /v/{slug}`: `303` to `[web] club` for browsers; `410` with
+      `Tombstone` for suspended/deleted, `404` for unknown/pending/rejected –
+      §5.2 → **AC-18** (partly)
+- [x] WebFinger: `profile-page` link to the web UI, `self` link type exactly
+      `application/activity+json`, `404` also for rejected/deleted – §5.2
+- [x] NodeInfo: `Content-Type: application/json` for the links document, FEP-2677
+      relay link, `openRegistrations` from `[instance]` – §5.2 → **AC-11** (partly)
 - [x] Followers/following with `totalItems` only – §5.2
 - [ ] Receive pipeline steps 1–8 for club, shared and relay inbox – §5.5.4 → **AC-09**, **AC-14**
 - [ ] `received_activity`, `inbox_queue` and its worker – §5.5.4
@@ -93,7 +98,9 @@ spec revision 2, `[x]` done.
 
 ### F-09 Relay – §5.4.2, §5.5.3
 
-- [~] `GET /relay`, `POST /relay/inbox` – §5.2
+- [x] `GET /relay` – `Application` per §5.4.2, `303` to `[web] base_url` for
+      browsers – §5.2
+- [~] `POST /relay/inbox` – §5.2, §5.5
 - [ ] Relay `Follow` → `Accept` and backfill; `Announce` by URI for new events – §5.5.3 → **AC-03**, **AC-11**
 - [ ] `/relay/outbox`, `/relay/followers`, `/relay/announces/{uuid}` – §5.2
 
@@ -106,7 +113,8 @@ spec revision 2, `[x]` done.
 
 ## 2. Operations and security – §5.7, §5.12, §5.13
 
-- [~] Configuration: add `[instance]`, `[web]`, `[legal]`, `[limits]`, `[backup]` – §5.7.2
+- [~] Configuration: `[instance]` and `[web]` done (defaults, validation,
+      template helpers); `[legal]`, `[limits]`, `[backup]` still open – §5.7.2
 - [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
 - [ ] Graceful shutdown with workers – §5.7.1
 - [ ] Rate limiting and trusted proxies – §5.12
@@ -128,14 +136,14 @@ spec revision 2, `[x]` done.
 | AC-08 | `ac08_ical_feed_can_be_subscribed` | ignored |
 | AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | ignored |
 | AC-10 | `ac10_installation_in_under_15_minutes` | ignored (manual check) |
-| AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | ignored |
+| AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | ignored (NodeInfo/WebFinger discovery tested in tests/federation.rs; follow + backfill open) |
 | AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | ignored |
 | AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | ignored |
 | AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | ignored |
 | AC-15 | `ac15_delivery_retries_and_host_health` | ignored |
 | AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
 | AC-17 | `ac17_openapi_document_lists_implemented_routes` | ignored |
-| AC-18 | `ac18_browser_requests_are_redirected_to_web_ui` | ignored |
+| AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` (enabled); `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` (ignored) | partly |
 | AC-19 | `ac19_registration_and_approval_flow` | ignored |
 | AC-20 | `ac20_passwords_and_login_rate_limit` | ignored |
 | AC-21 | `ac21_session_cookie_lifecycle` | ignored |

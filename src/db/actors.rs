@@ -110,6 +110,8 @@ mod tests {
             data_dir: dir.path().to_owned(),
             admin_email: "admin@vereine.example".to_owned(),
             debug: false,
+            instance: Default::default(),
+            web: Default::default(),
             smtp: None,
         };
         (dir, pool, config)

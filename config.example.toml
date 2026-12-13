@@ -8,7 +8,7 @@ domain = "vereine.example"
 # Address ClubPub listens on. TLS is handled by a reverse proxy (e.g. Caddy).
 listen = "127.0.0.1:8080"
 
-# Data directory: holds clubpub.sqlite and saarland.pmtiles.
+# Data directory: holds clubpub.sqlite.
 data_dir = "./data"
 
 # Email address of the instance admin.
@@ -16,6 +16,25 @@ admin_email = "admin@vereine.example"
 
 # Development only: allows federation over http and with localhost.
 debug = false
+
+# Optional [instance] section; the values shown are the defaults (spec §5.7.2).
+[instance]
+name = "Vereine im Saarland"
+region = "Saarland"            # addressRegion of events (§5.4.3)
+country = "DE"                 # addressCountry of events (§5.4.3)
+timezone = "Europe/Berlin"
+registration_open = true       # NodeInfo openRegistrations, register endpoint
+
+# Optional [web] section: URLs of the web UI (ADR 0009). base_url must have the
+# same host as `domain` above; it defaults to https://{domain} (http when
+# debug = true). The paths are templates with {slug}, {uuid} and {token}.
+[web]
+base_url = "https://vereine.example"
+club = "/verein/{slug}"
+event = "/termin/{uuid}"
+note = "/mitteilung/{uuid}"
+verify_email = "/registrieren/bestaetigen?token={token}"
+reset_password = "/passwort-zuruecksetzen?token={token}"
 
 # Optional: SMTP for email (e.g. approval notices). Without this section no email is sent.
 # [smtp]

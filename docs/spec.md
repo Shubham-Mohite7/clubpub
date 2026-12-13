@@ -55,6 +55,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.10.1, §5.10.3, §5.12 | Search `q` semantics; data export `GET /api/v1/me/export`; synchronised server clock required. |
 | 2026-12-13 | all | Review fixes (revision 3): suspension answers `403` instead of `410` (non-destructive); login lockout per email whether or not it exists; separate `terms_version`; unique `Update{Group}` ids; inbox items per club; base URL defined; email change storage; merge-patch media type; feed windows; state transitions with `409 invalid_state`; edit coalescing; location sources; retention and missing columns; JSON-LD terms; ordering of §5.11; M-12. |
 | 2026-12-13 | §5.7.5 | Pre-migration backup named after the newest applied migration (the database stores no binary version). |
+| 2026-12-13 | §5.2, §5.4.1, §5.7.2, §5.7.5 | Clarified after code review: suspended clubs answer `club_suspended`; Place `name` omitted without address; `domain` must be lowercase; `backups/` is mode `0700`. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -259,7 +260,7 @@ and `/relay`:
 |---|---|---|---|
 | active club, live object | `200` (inbox `202`) | `303` | `200` |
 | unknown, pending or rejected club; unknown object | `404` | `404` | `404` |
-| suspended club and its objects | `403`, no body beyond an AS2-free error | `303` (the UI shows a notice) | `404` |
+| suspended club and its objects | `403` with the JSON error `club_suspended` (§5.10.6), no AS2 body | `303` (the UI shows a notice) | `404` |
 | deleted club, deleted event or note (and its relay `Announce`) | `410` with `Tombstone` (`formerType`, `deleted`); inbox `410` | `303` | `404` |
 
 `410` after deletion is required: Mobilizon re-fetches a deleted object and
@@ -414,7 +415,8 @@ General rules for all outgoing AS2 objects:
 - `attachment`: PropertyValue profile fields, empty ones omitted [Conv: Mastodon].
 - `webfinger`: FEP-2c59. `icon` (logo) comes later.
 - `location`: only if the club has coordinates or an address; `name` is the
-  address line (`street, postal_code locality`); `address` as for events.
+  address line (`street, postal_code locality`) and is omitted when the club
+  has no address (coordinates only); `address` as for events.
 - Profile changes are sent as `Update{Group}` to followers [Spec 7.3].
 
 #### 5.4.2 Relay (`Application`)
@@ -837,7 +839,7 @@ ignored (no secure mode in the MVP).
 #### 5.7.2 Configuration
 
 ```toml
-domain = "vereine.example"     # plain host name, no scheme or port
+domain = "vereine.example"     # plain lowercase host name, no scheme or port
 listen = "127.0.0.1:8080"
 data_dir = "./data"            # contains clubpub.sqlite
 admin_email = "admin@vereine.example"   # notification address
@@ -957,7 +959,7 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
   container image, and SHA-256 checksums; built by CI from a signed tag.
 - **Upgrade:** stop the service, replace the binary, start it. Migrations are
   forward-only. If migrations are pending, the backend first writes
-  `backups/pre-migrate-{last_migration}-{timestamp}.sqlite` (`{last_migration}` = version of the newest applied migration, `{timestamp}` = `YYYYMMDD-HHMMSS` UTC; file mode `0600`) with `VACUUM INTO`,
+  `backups/pre-migrate-{last_migration}-{timestamp}.sqlite` (`{last_migration}` = version of the newest applied migration, `{timestamp}` = `YYYYMMDD-HHMMSS` UTC; file mode `0600` in directory `backups/` with mode `0700`) with `VACUUM INTO`,
   then migrates. Each migration runs in its own transaction; if one fails,
   earlier ones of the same upgrade stay applied and the process exits
   non-zero – restore the pre-migration backup and use the old binary. Downgrades are not supported;

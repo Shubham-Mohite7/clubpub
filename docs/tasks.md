@@ -18,12 +18,12 @@ the pilot defers are marked *(MVP)*.
 | P3 | Announcements (`note`), `GET /n/{uuid}`; `Update{Group}` | §5.4.4, §5.4.1 | AC-18 (rest) |
 | P4 | Categories, `/map.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
-| P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 |
-| P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
-| P8 | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
-| P9 | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
-| UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
-| Staging | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
+| P6 (#12) | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 |
+| P7 (#13) | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
+| P8 (#14) | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
+| P9 (#15) | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
+| UI (#16) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
+| Staging (#17) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
 Deferred to the MVP: host health (AC-15), inbox items and reactions (AC-05,
 AC-16), registration, verification, password reset by mail and mails (AC-19,
@@ -38,7 +38,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] `contentMap` key and `inLanguage` from the instance language; `addressRegion`/`addressCountry` only when configured – §5.4.3, §5.4.4, §5.14
 - [x] Feed routes renamed to `/map.geojson`, `/events.ics`, `/events.rss` (no aliases); English `[web]` defaults; `Config::reserved_slugs()` = §5.3 fixed list + first `[web]` path segments (enforced at registration, P7) – §5.2, §5.3, §5.7.2
 - [x] `legal_form` `registered`/`unregistered` – migration 6 (`20261217000000_revision6_legal_form.sql`, maps `ev`/`nev`, rebuilds the table, neutral `instance.default_timezone` default `'UTC'`) – §5.3, §5.14
-- [ ] `[legal] declaration_path` – §5.11.1 (with P7/P8; `[legal]` does not exist in the config yet – left open, locale fallback text is built in)
+- [ ] `[legal] declaration_path` – §5.11.1 (with P7/P8; `[legal]` does not exist in the config yet – left open, locale fallback text is built in) (#39)
 - [x] Neutral `config.example.toml` (Saarland values as commented examples); `demo/config/clubpub.toml` sets `language = "de"`, `Europe/Berlin`, Saarland/DE, bbox, `postal_code_pattern` and the German `[web]` paths explicitly – §5.14
 
 ## 0. Scaffold and housekeeping
@@ -48,14 +48,14 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] First schema: `instance`, `actor`, `event`, `follower`, `delivery_job` – §5.3
 - [x] WebFinger: resolve `acct:slug@domain` to active actors [Conv] – §5.2
 - [x] Automate dependency licence check (`cargo deny`, `deny.toml`, CI job) – §2.2, ADR 0003
-- [ ] Re-check RUSTSEC-2023-0071 (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml`
-- [ ] Evaluate replacing `chrono`/`chrono-tz` (flagged unmaintained) with `jiff` – `deny.toml`
-- [ ] Q-02 trademark search; Q-05 UI stack; Q-06 operator; Q-07 categories; Q-08 interop test environment – §0.3
-- [ ] Verify the Docker build and the static musl binary; `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1
+- [ ] Re-check RUSTSEC-2023-0071 (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml` (#37)
+- [ ] Evaluate replacing `chrono`/`chrono-tz` (flagged unmaintained) with `jiff` – `deny.toml` (#38)
+- [ ] Q-02 (#19) trademark search; Q-05 (#20) UI stack; Q-06 (#21) operator; Q-07 (#22) categories; Q-08 (#23) interop test environment – §0.3
+- [ ] Verify the Docker build and the static musl binary; `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1 (#15)
 - [x] Remove HTML, templates and embedded static files from the backend
       (`templates/`, `static/`, `web::assets`, `web::templates`, `askama`,
       `rust-embed`); they move to the web UI repository – ADR 0009, §2.2
-- [ ] Introduce a `domain` layer between API/federation and `db` – ADR 0009
+- [ ] Introduce a `domain` layer between API/federation and `db` – ADR 0009 (#32)
 - [x] Migration 3: receive pipeline tables (`remote_actor`, `received_activity`,
       `inbox_queue`, `domain_block`), `follower.inbox`/`shared_inbox`,
       `delivery_job.activity_id`/`host` – §5.3
@@ -97,7 +97,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
       delivery client and the library's client (`federation::verifier`,
       `federation::fetch_client`) – §5.12 (P5)
 - [x] `Update{Group}` on profile change (`domain::club::update_club_profile`, id `{actor id}#update-{unix_ms}`, unique per change; category-only changes are local-only) – §5.4.1, §5.4.5, §5.10.5
-- [ ] `audit_log` for `legal_form`/`register_nr`/`register_court` changes – TODO(§5.10.5 audit, P8) in `domain::club` – §5.10.5, §5.3
+- [ ] `audit_log` for `legal_form`/`register_nr`/`register_court` changes – TODO(§5.10.5 audit, P8) in `domain::club` – §5.10.5, §5.3 (#14)
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
 
@@ -107,11 +107,11 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] `Create`/`Update`/`Delete{Event}` as domain functions (`domain::events`), cancel, `sequence`, coalescing via `federate_after` (worker calls `process_due_federation` each poll) – §5.6, §5.11.3, §5.4.5 → **AC-02**, **AC-06** (enabled); **AC-24** open (needs the API)
 - [x] Event state table, `DomainError::InvalidState` (API maps to `409 invalid_state` later) – §5.11.3, §5.10.6
 - [x] Postponing with `previous_start_time` / `previousStartTime` (FEP-8a8e) – §5.4.3
-- [~] Location rules: `bbox` check and group-wise club fallback done – §5.11.6 (`address_source`/`coordinates_source` columns not added yet)
+- [~] Location rules: `bbox` check and group-wise club fallback done – §5.11.6 (`address_source`/`coordinates_source` columns not added yet) (#13)
 - [~] Delivery worker: jobs, classification, retry schedule, claiming,
       cleanup – §5.6, ADR 0004 → **AC-15** (partly: sharedInbox bundling and
-      host health open)
-- [ ] `host_health` (Q-03) – §5.6 → **AC-15** (TODO(§5.6 host health) in `delivery::worker`)
+      host health open) (#31)
+- [ ] `host_health` (Q-03) – §5.6 → **AC-15** (TODO(§5.6 host health) in `delivery::worker`) (#31)
 
 ### F-03 Announcements – §5.4.4
 
@@ -123,7 +123,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] `GET /map.geojson` with filters (§5.9.1 params, §5.9.2 window), FeatureCollection per §5.9.3, strong ETag/304 – `src/feeds/geojson.rs` → **AC-07** (enabled)
 - [x] Categories enum with German labels and Mobilizon ids – §5.9.6
 - [x] Shared §5.9.1 query parameters + §5.9.2 selection (`src/feeds/mod.rs`, `src/db/feeds.rs`)
-- [ ] Map and list in the reference UI (UI repository) – §5.10.4
+- [ ] Map and list in the reference UI (UI repository) – §5.10.4 (#16)
 
 ### F-05 Feeds – §5.9.4, §5.9.5
 
@@ -132,29 +132,29 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-06 Inbox – §5.5.2
 
-- [ ] `inbox_item` (unique per activity and club) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25**
-- [ ] `object_reaction`, `Like`/`Announce`/`Undo` – §5.5.1 → **AC-16**
-- [ ] Inbox endpoints – §5.10.3
+- [ ] `inbox_item` (unique per activity and club) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25** (#28)
+- [ ] `object_reaction`, `Like`/`Announce`/`Undo` – §5.5.1 → **AC-16** (#28)
+- [ ] Inbox endpoints – §5.10.3 (#28)
 
 ### F-07 Registration and accounts – §5.11.1, §5.11.2
 
-- [ ] `account`, `session`, `token`, `pending_mail` – §5.3
-- [ ] Register, verify email, approve, reject – §5.11.1 → **AC-19**
-- [ ] Argon2id, login, rate limit, logout – §5.11.2 → **AC-20**, **AC-21**
-- [ ] CSRF check for the API – §5.10.2 → **AC-22**
-- [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 – §5.11.1, §5.11.7 → **AC-31**
-- [ ] Email change via `change_email` token – §5.10.5
-- [ ] Login lockout per email address (in memory) – §5.11.2 → **AC-20**
-- [ ] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
-- [ ] `clubpub admin create`, `admin reset-password` – §5.7.1
+- [ ] `account`, `session`, `token`, `pending_mail` – §5.3 (#13, #26)
+- [ ] Register, verify email, approve, reject – §5.11.1 → **AC-19** (#26)
+- [ ] Argon2id, login, rate limit, logout – §5.11.2 → **AC-20**, **AC-21** (#13)
+- [ ] CSRF check for the API – §5.10.2 → **AC-22** (#13)
+- [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 – §5.11.1, §5.11.7 → **AC-31** (#27)
+- [ ] Email change via `change_email` token – §5.10.5 (#26)
+- [ ] Login lockout per email address (in memory) – §5.11.2 → **AC-20** (#13)
+- [ ] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13 (#14)
+- [ ] `clubpub admin create`, `admin reset-password` – §5.7.1 (#14)
 
 ### F-08 Moderation – §5.11.5
 
-- [ ] `report`, `domain_block`, `audit_log` – §5.3
-- [ ] Visitor and club reports, incoming `Flag`, optional forwarding – §5.11.5 → **AC-29**
-- [ ] Suspend/unsuspend, club state table – §5.11.5 → **AC-26**
-- [ ] Delete club with `Delete{Group}` – §5.11.5 → **AC-27**
-- [ ] Domain blocks – §5.11.5, §5.12 → **AC-28**
+- [ ] `report`, `domain_block`, `audit_log` – §5.3 (#14, #29)
+- [ ] Visitor and club reports, incoming `Flag`, optional forwarding – §5.11.5 → **AC-29** (#29)
+- [ ] Suspend/unsuspend, club state table – §5.11.5 → **AC-26** (#14)
+- [ ] Delete club with `Delete{Group}` – §5.11.5 → **AC-27** (#14)
+- [ ] Domain blocks – §5.11.5, §5.12 → **AC-28** (#14)
 
 ### F-09 Relay – §5.4.2, §5.5.3
 
@@ -166,12 +166,12 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-10 Client API – §5.10
 
-- [ ] API skeleton: error format, paging, OpenAPI generation (crate choice, ADR) – §5.10.1 → **AC-17**
-- [ ] Public endpoints – §5.10.3
-- [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24**
-- [ ] Admin endpoints – §5.10.3
-- [ ] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch; search `q` – §5.10
-- [ ] Data export `GET /api/v1/me/export` – §5.13
+- [ ] API skeleton: error format, paging, OpenAPI generation (crate choice, ADR) – §5.10.1 → **AC-17** (#12)
+- [ ] Public endpoints – §5.10.3 (#12)
+- [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24** (#13)
+- [ ] Admin endpoints – §5.10.3 (#30)
+- [ ] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch; search `q` – §5.10 (#12, #13)
+- [ ] Data export `GET /api/v1/me/export` – §5.13 (#13)
 
 ## 2. Operations and security – §5.7, §5.12, §5.13
 
@@ -179,22 +179,22 @@ Before the API slices (P6, P7), so new code is neutral from the start.
       (incl. `login`, `forgot_password`, `admin_club`, `admin_reports`,
       `base_url` = `{base_url}` exactly, `{id}` template) done; `[limits]`
       (delivery concurrency, `inbox_per_minute_per_ip`, `trusted_proxies`)
-      done (P5); `[legal]` (incl. `terms_path`), `[backup]` still open – §5.7.2
-- [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
-- [ ] Graceful shutdown with workers – §5.7.1
+      done (P5); `[legal]` (incl. `terms_path`), `[backup]` still open – §5.7.2 (#14)
+- [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1 (#14)
+- [ ] Graceful shutdown with workers – §5.7.1 (#14)
 - [x] Rate limiting and trusted proxies: in-memory token bucket per client
       IP (`[limits] inbox_per_minute_per_ip`), 10 failed signature checks per
       10 min → 429 for 10 min, 600/min per signing domain; client IP from
       `ConnectInfo` or `X-Forwarded-For` behind `trusted_proxies`
       (`ratelimit.rs`, tests in `tests/ratelimit.rs`) – §5.12 (P5)
 - [x] SSRF-safe HTTP client for fetches and deliveries – §5.12 (P5)
-- [ ] Retention jobs (§5.13 table)
-- [ ] `docs/install.md` with Caddyfile and systemd unit – §5.7.4 → **AC-10**
+- [ ] Retention jobs (§5.13 table) (#14)
+- [ ] `docs/install.md` with Caddyfile and systemd unit – §5.7.4 → **AC-10** (#15)
 - [x] Clock check at startup (warning) – §5.12 (P5)
 - [x] Response headers `X-Content-Type-Options: nosniff`,
       `Referrer-Policy: no-referrer` on all backend responses – §5.12 (P5)
-- [ ] Releases: CHANGELOG, musl binaries, checksums; backups with mode `0600` – §5.7.5
-- [ ] Interop protocol run on staging (`docs/interop/`) – §5.8.1
+- [ ] Releases: CHANGELOG, musl binaries, checksums; backups with mode `0600` – §5.7.5 (#14, #15)
+- [ ] Interop protocol run on staging (`docs/interop/`) – §5.8.1 (#17)
 
 ## 3. Acceptance criteria → tests (§5.8)
 
@@ -234,4 +234,4 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ## Phase 2 and 3
 
-See §4. Not part of the MVP; RSVPs via `Join` are Phase 2 (Q-01 decided).
+See §4. Not part of the MVP; RSVPs via `Join` are Phase 2 (Q-01 decided; see #33, #34, #35, and Phase 3 #36).

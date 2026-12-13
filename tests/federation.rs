@@ -586,8 +586,8 @@ async fn following_returns_total_items_zero() {
 }
 
 /// Spec: §5.2 status table for **all routes under `/v/{slug}`** (here the
-/// protocol routes outbox, followers, following): active → `200` (outbox is
-/// still a `501` stub), unknown/pending/rejected → `404`, suspended → `403`,
+/// protocol routes outbox, followers, following): active → `200`,
+/// unknown/pending/rejected → `404`, suspended → `403`,
 /// deleted → `410` with `Tombstone` (`formerType: "Group"`).
 #[tokio::test]
 async fn club_protocol_routes_follow_status_table() {
@@ -609,12 +609,7 @@ async fn club_protocol_routes_follow_status_table() {
             let response = app.get(&uri).await;
             match status {
                 "active" => {
-                    let expected = if route == "/outbox" {
-                        StatusCode::NOT_IMPLEMENTED // stub
-                    } else {
-                        StatusCode::OK
-                    };
-                    assert_eq!(response.status(), expected, "{uri}");
+                    assert_eq!(response.status(), StatusCode::OK, "{uri}");
                 }
                 "suspended" => assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}"),
                 "deleted" => {
@@ -1954,4 +1949,110 @@ async fn relay_announce_serves_announce_and_status_table() {
         app.get("/relay/announces/uuid-susp").await.status(),
         StatusCode::SEE_OTHER
     );
+}
+
+/// Spec: §5.2, §5.4.5 – `GET /v/{slug}/outbox` is an `OrderedCollection` with
+/// `totalItems` and `first`; `?page=N` pages of at most 20 `Create{Event}`
+/// activities with embedded objects, public and not deleted, newest
+/// `published` first, with `next`/`prev` when present; invalid page → 404.
+#[tokio::test]
+async fn club_outbox_pages_create_events_newest_first() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    // Three live events (published is the insert time) and one deleted.
+    for uuid in ["uuid-1", "uuid-2", "uuid-3"] {
+        insert_event_raw(&app, club, uuid, None).await;
+        sqlx::query("UPDATE event SET published = ? WHERE uuid = ?")
+            .bind(format!(
+                "2027-01-0{}T10:00:00Z",
+                uuid.chars().last().unwrap()
+            ))
+            .bind(uuid)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    insert_event_raw(&app, club, "uuid-deleted", Some("2026-12-15T10:00:00Z")).await;
+
+    // Collection document.
+    let response = app.get("/v/tv-musterdorf/outbox").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let collection = common::body_json(response).await;
+    assert_eq!(collection["type"], "OrderedCollection");
+    assert_eq!(
+        collection["id"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/outbox")
+    );
+    assert_eq!(collection["totalItems"], 3, "deleted event not counted");
+    assert_eq!(
+        collection["first"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/outbox?page=1")
+    );
+
+    // First page: newest published first, embedded Event objects.
+    let response = app
+        .request(
+            Request::get("/v/tv-musterdorf/outbox?page=1")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = common::body_json(response).await;
+    assert_eq!(page["type"], "OrderedCollectionPage");
+    assert_eq!(
+        page["partOf"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/outbox")
+    );
+    assert!(page.get("prev").is_none());
+    assert!(page.get("next").is_none(), "one page only");
+    let items = page["orderedItems"].as_array().expect("orderedItems");
+    assert_eq!(items.len(), 3);
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|i| i["object"]["id"].as_str().expect("object id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            format!("https://{DOMAIN}/e/uuid-3").as_str(),
+            format!("https://{DOMAIN}/e/uuid-2").as_str(),
+            format!("https://{DOMAIN}/e/uuid-1").as_str(),
+        ],
+        "newest published first (§5.4.5)"
+    );
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item["type"], "Create");
+        assert_eq!(
+            item["id"],
+            format!("{}#create", ids[i]),
+            "activity id §5.4.5"
+        );
+        assert_eq!(item["actor"], format!("https://{DOMAIN}/v/tv-musterdorf"));
+        assert_eq!(item["object"]["type"], "Event", "embedded object");
+        assert_eq!(
+            item["to"],
+            serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+        );
+        assert_eq!(
+            item["cc"],
+            serde_json::json!([format!("https://{DOMAIN}/v/tv-musterdorf/followers")])
+        );
+    }
+
+    // Invalid pages → 404 (§5.4.5).
+    for uri in [
+        "/v/tv-musterdorf/outbox?page=2",
+        "/v/tv-musterdorf/outbox?page=0",
+        "/v/tv-musterdorf/outbox?page=abc",
+    ] {
+        assert_eq!(app.get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
 }

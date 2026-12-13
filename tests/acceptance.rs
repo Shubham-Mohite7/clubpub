@@ -518,17 +518,79 @@ async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
 
 /// AC-04: A Mobilizon user follows a club and sees its events.
 ///
-/// Spec: §5.8 AC-04, §5.4 Event (FEP-8a8e, Mobilizon fields), §5.5 Follow
+/// Spec: §5.8 AC-04, §5.4 Event (FEP-8a8e, Mobilizon fields), §5.5 Follow, §5.4.5 Outbox
 #[tokio::test]
-#[ignore = "spec §5.8 AC-04 – features F-01 and F-02 not built yet"]
 async fn ac04_mobilizon_user_follows_club_and_sees_events() {
-    let app = common::app().await;
+    use clubpub::domain::events::{create_event, EventInput};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let app = common::debug_app().await;
     let id = app
-        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
         .await;
-    let uuid = "6f1d2c3e-0000-4000-8000-000000000001";
-    app.insert_event(id, uuid, "Kinderturnen", "2027-01-15T16:00:00Z")
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    app.state
+        .federation_coalesce_secs
+        .store(1, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+
+    // A fake Mobilizon user follows the club.
+    let fake = common::fake::start().await;
+    let follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/v/tv-musterdorf"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/v/tv-musterdorf/inbox",
+            common::DOMAIN,
+            follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
         .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = clubpub::db::actors::count_followers(&app.state.db, id)
+            .await
+            .unwrap();
+        if count == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "follower not stored in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Create an event; the fake Mobilizon user receives Create{Event}.
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Kinderturnen".to_owned()),
+            start_local: Some("2027-01-15T16:00".to_owned()),
+            end_local: Some("2027-01-15T17:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            location_name: Some("Turnhalle Musterdorf".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+    let uuid = event.uuid.clone();
 
     // Event retrievable as Event with Mobilizon fields.
     let response = app
@@ -540,16 +602,77 @@ async fn ac04_mobilizon_user_follows_club_and_sees_events() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let event = common::body_json(response).await;
-    assert_eq!(event["type"], "Event");
-    assert_eq!(event["joinMode"], "external");
-    assert_eq!(event["location"]["type"], "Place");
+    let fetched = common::body_json(response).await;
+    assert_eq!(fetched["type"], "Event");
+    assert_eq!(fetched["joinMode"], "external");
+    assert_eq!(fetched["location"]["type"], "Place");
     assert!(
-        event.get("attachment").is_none(),
+        fetched.get("attachment").is_none(),
         "no Image attachments (§5.4)"
     );
 
-    todo!("fake Mobilizon user: Follow, then Create{{Event}} in its inbox (§5.5, §5.6)");
+    // The fake server received Create{Event} with the embedded object.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let event_id = format!("http://vereine.example/e/{uuid}");
+    loop {
+        let found = {
+            let recorded = fake.received.lock().expect("lock");
+            recorded
+                .iter()
+                .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+                .any(|v| v["type"] == "Create" && v["id"] == format!("{event_id}#create"))
+        };
+        if found {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no Create{{Event}} delivered");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The outbox first page contains the event (§5.4.5).
+    let response = app
+        .request(
+            Request::get("/v/tv-musterdorf/outbox?page=1")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = common::body_json(response).await;
+    assert_eq!(page["type"], "OrderedCollectionPage");
+    assert_eq!(
+        page["partOf"],
+        "http://vereine.example/v/tv-musterdorf/outbox"
+    );
+    let items = page["orderedItems"].as_array().expect("orderedItems");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["type"], "Create");
+    assert_eq!(items[0]["id"], format!("{event_id}#create"));
+    assert_eq!(items[0]["object"]["type"], "Event");
+    assert_eq!(items[0]["object"]["id"], event_id);
+    assert_eq!(items[0]["object"]["name"], "Kinderturnen");
+
+    // The collection document has totalItems and first.
+    let response = app
+        .request(
+            Request::get("/v/tv-musterdorf/outbox")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let collection = common::body_json(response).await;
+    assert_eq!(collection["type"], "OrderedCollection");
+    assert_eq!(collection["totalItems"], 1);
+    assert_eq!(
+        collection["first"],
+        "http://vereine.example/v/tv-musterdorf/outbox?page=1"
+    );
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-05: A reply from Mastodon lands in the club's inbox.

@@ -69,14 +69,14 @@ async fn html_and_static_paths_return_404() {
 #[tokio::test]
 async fn stubs_return_501() {
     let app = common::app().await;
-    // An active club exists, so the feed/outbox routes reach their stubs;
-    // for non-active clubs the §5.2 status table answers 404 first.
+    // An active club exists, so the feed routes reach their stubs; for
+    // non-active clubs the §5.2 status table answers 404 first. The outbox
+    // is implemented now (§5.4.5) and answers 200 for an active club.
     app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
     for uri in [
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",
-        "/v/tv-musterdorf/outbox",
         "/n/00000000-0000-0000-0000-000000000000",
         "/termine.ics",
         "/karte.geojson",
@@ -85,7 +85,10 @@ async fn stubs_return_501() {
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
 
-    // /e/{uuid} is implemented now: unknown uuid → 404 (§5.2 status table).
+    // /e/{uuid} and /v/{slug}/outbox are implemented now: unknown uuid → 404
+    // (§5.2 status table); the outbox of the active club → 200.
     let response = app.get("/e/00000000-0000-0000-0000-000000000000").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app.get("/v/tv-musterdorf/outbox").await;
+    assert_eq!(response.status(), StatusCode::OK);
 }

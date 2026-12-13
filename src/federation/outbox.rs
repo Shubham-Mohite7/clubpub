@@ -27,16 +27,119 @@ struct CollectionInfo {
     total_items: i64,
 }
 
-/// `GET /v/{slug}/outbox` – outbox as `OrderedCollection`, paged
-/// (`OrderedCollectionPage`) [Spec 5.1]. Until built: `501` for an active
-/// club; the §5.2 status table applies (404/403/410 for non-active).
+/// Page size of the outbox pages (§5.4.5: at most 20 items).
 ///
-/// Spec: §5.2 URL scheme + status table
-pub async fn outbox(Path(slug): Path<String>, data: FedData) -> Result<Response> {
-    match club_access(&data, &slug, None, false).await? {
-        ClubAccess::Active(_) => Err(Error::NotImplemented("§5.2 Outbox")),
-        ClubAccess::Denied(response) => Ok(response),
+/// Spec: §5.4.5
+const PAGE_SIZE: i64 = 20;
+
+/// AS2 `OrderedCollection` of the outbox (§5.4.5 example shape).
+///
+/// Spec: §5.4.5
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxCollection {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: Url,
+    total_items: i64,
+    first: Url,
+}
+
+/// AS2 `OrderedCollectionPage` of the outbox (§5.4.5).
+///
+/// Spec: §5.4.5
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxPage {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: Url,
+    part_of: Url,
+    ordered_items: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<Url>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prev: Option<Url>,
+}
+
+/// `GET /v/{slug}/outbox` – `OrderedCollection` with `totalItems` and `first`
+/// [Spec 5.1]; `?page=N` – `OrderedCollectionPage` with at most 20
+/// `Create{Event}` activities with embedded objects, public and not deleted,
+/// newest `published` first, `next`/`prev` when present; an invalid page →
+/// `404` (§5.4.5). The §5.2 status table applies (404/403/410 for non-active
+/// clubs).
+///
+/// Spec: §5.2 URL scheme + status table, §5.4.5 Outbox
+pub async fn outbox(
+    Path(slug): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    data: FedData,
+) -> Result<Response> {
+    use crate::db::events::{count_outbox_events, list_outbox_events};
+    use crate::federation::objects::event_object;
+    use activitypub_federation::protocol::context::WithContext;
+
+    let actor = match club_access(&data, &slug, None, false).await? {
+        ClubAccess::Active(actor) => actor,
+        ClubAccess::Denied(response) => return Ok(response),
+    };
+    let outbox_id = Url::parse(&format!("{}/outbox", actor.ap_id))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
+    let total = count_outbox_events(&data.db, actor.id).await?;
+    let Some(page_raw) = params.get("page") else {
+        let first = Url::parse(&format!("{}/outbox?page=1", actor.ap_id))
+            .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
+        let collection = OutboxCollection {
+            kind: "OrderedCollection",
+            id: outbox_id,
+            total_items: total,
+            first,
+        };
+        return json_response(
+            &WithContext::new(
+                collection,
+                serde_json::json!("https://www.w3.org/ns/activitystreams"),
+            ),
+            crate::federation::ACTIVITY_JSON,
+        );
+    };
+    let page: i64 = page_raw.parse().map_err(|_| Error::NotFound)?;
+    let max_page = ((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1);
+    if page < 1 || page > max_page {
+        return Err(Error::NotFound); // invalid page (§5.4.5)
     }
+    let events = list_outbox_events(&data.db, actor.id, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
+    let mut ordered_items = Vec::with_capacity(events.len());
+    for event in &events {
+        let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+        let object = event_object(event, &actor, &data.config)?;
+        let object_value = serde_json::to_value(&object)
+            .map_err(|err| Error::Internal(anyhow::anyhow!("serialize event: {err}")))?;
+        ordered_items.push(crate::federation::activities::create_activity(
+            &actor,
+            &event_ap_id,
+            &object_value,
+        ));
+    }
+    let page_url = |n: i64| -> Result<Url> {
+        Url::parse(&format!("{}/outbox?page={n}", actor.ap_id))
+            .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))
+    };
+    let page_doc = OutboxPage {
+        kind: "OrderedCollectionPage",
+        id: page_url(page)?,
+        part_of: outbox_id,
+        ordered_items,
+        next: (page < max_page).then(|| page_url(page + 1)).transpose()?,
+        prev: (page > 1).then(|| page_url(page - 1)).transpose()?,
+    };
+    json_response(
+        &WithContext::new(
+            page_doc,
+            serde_json::json!("https://www.w3.org/ns/activitystreams"),
+        ),
+        crate::federation::ACTIVITY_JSON,
+    )
 }
 
 /// `GET /v/{slug}/followers` – only `totalItems`, no list (privacy),

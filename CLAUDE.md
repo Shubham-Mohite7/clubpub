@@ -1,24 +1,27 @@
-# CLAUDE.md – Arbeitsregeln für ClubPub
+# CLAUDE.md – Working rules for ClubPub
 
-## Grundregel: erst Spec, dann Test, dann Code
+## Core rule: spec first, then test, then code
 
-1. **Spec:** `docs/spec.md` ist die einzige Quelle der Wahrheit. Jede Änderung am
-   Verhalten beginnt dort. Weicht etwas von der Spec ab oder ist etwas unklar:
-   zuerst die Spec ändern (und im Änderungsprotokoll §0.2 eintragen) oder
-   nachfragen – **bevor** Code geschrieben wird.
-2. **Test:** Für jedes Akzeptanzkriterium (§5.8, AK-xx) existiert ein Test in
-   `tests/acceptance.rs`, dessen Name das Kriterium trägt. Noch nicht gebaute
-   Features sind mit `#[ignore = "..."]` markiert. Wird ein Feature gebaut, wird
-   zuerst der Test aktiviert bzw. geschärft, dann der Code geschrieben.
-3. **Code:** Jede öffentliche Funktion, die Spec-Verhalten umsetzt, verweist im
-   Doc-Kommentar auf ihren Abschnitt, z. B. `/// Spec: §5.5 Eingehende Activities`.
+1. **Spec:** `docs/spec.md` is the single source of truth. Every change in
+   behaviour starts there. If something deviates from the spec or is unclear:
+   change the spec first (and record it in the change log §0.2) or ask –
+   **before** writing code.
+2. **Test:** Every acceptance criterion (§5.8, AC-xx) has a test in
+   `tests/acceptance.rs` whose name carries the criterion. Features not yet
+   built are marked `#[ignore = "..."]`. When a feature is built, enable or
+   sharpen the test first, then write the code.
+3. **Code:** Every public function that implements spec behaviour refers to its
+   section in the doc comment, e.g. `/// Spec: §5.5 Incoming activities`.
 
-## Weitere Regeln
+## Further rules
 
-- Architekturentscheidungen kommen als ADR nach `docs/adr/` (fortlaufend nummeriert).
-- Aufgaben stehen in `docs/tasks.md`, jede mit Verweis auf ihren Spec-Abschnitt.
-- Protokollverhalten kennzeichnen: `[Spec]` = W3C ActivityPub/AS2,
-  `[Konv]` = Mastodon-/Mobilizon-Konvention (z. B. HTTP Signatures, WebFinger, NodeInfo).
-- Vor jedem Commit: `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`,
+- Language: English for everything in the repository (docs, code, comments,
+  test names, commit messages). User-facing text in the web interface stays
+  German; route names follow the spec (§5.2).
+- Architecture decisions go into `docs/adr/` as ADRs (numbered consecutively).
+- Tasks live in `docs/tasks.md`, each with a reference to its spec section.
+- Mark protocol behaviour: `[Spec]` = W3C ActivityPub/AS2,
+  `[Conv]` = Mastodon/Mobilizon convention (e.g. HTTP Signatures, WebFinger, NodeInfo).
+- Before every commit: `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test`.
-- Kleine, thematisch abgeschlossene Commits.
+- Small, self-contained commits.

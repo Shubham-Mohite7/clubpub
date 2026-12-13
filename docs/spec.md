@@ -1,209 +1,212 @@
-# ClubPub – Vereine im Fediverse: Tech-Stack und MVP-Spezifikation
+# ClubPub – Clubs in the Fediverse: Tech Stack and MVP Specification
 
-Stand: 2026-12-12 · Autor: Andreas
+Last updated: 2026-12-13 · Author: Andreas
 
-> Dieses Dokument ist die **einzige Quelle der Wahrheit** für ClubPub.
-> Code, Tests und ADRs verweisen auf seine Abschnitte (`§5.5` usw.).
-> Übernommen aus dem Claude-Docs-Dokument „Vereine im Fediverse: Tech-Stack
-> und MVP-Spezifikation“; Änderungen werden ab jetzt nur noch hier gemacht
-> und in §0.2 protokolliert.
+> This document is the **single source of truth** for ClubPub.
+> Code, tests and ADRs refer to its sections (`§5.5` etc.).
+> Imported from the Claude Docs document "Vereine im Fediverse: Tech-Stack und
+> MVP-Spezifikation"; from now on changes are made only here and recorded in §0.2.
 
-## 0. Über dieses Dokument
+Terminology: a *club* is a German *Verein* (registered association). User-facing
+terms in the web interface stay German; route names such as `/karte.geojson`
+(map) and `/termine.ics` (events) are defined in §5.2.
 
-### 0.1 Kennzeichnung
+## 0. About this document
 
-- **[Spec]** = W3C ActivityPub / Activity Streams 2.0 (normativ).
-- **[Konv]** = Mastodon- oder Mobilizon-Konvention (nicht Teil der W3C-Spezifikation,
-  aber für Interoperabilität nötig).
+### 0.1 Markers
 
-### 0.2 Änderungsprotokoll
+- **[Spec]** = W3C ActivityPub / Activity Streams 2.0 (normative).
+- **[Conv]** = Mastodon or Mobilizon convention (not part of the W3C
+  specification, but required for interoperability).
 
-| Datum      | Abschnitt | Änderung |
-|------------|-----------|----------|
-| 2026-12-12 | alle      | Übernahme aus dem Claude-Docs-Dokument, Abschnitte nummeriert, Akzeptanzkriterien mit IDs (AK-01 …). |
-| 2026-12-12 | §0.3      | Offene Fragen ergänzt (Q-01 bis Q-04). |
-| 2026-12-12 | §2.2      | axum 0.7 (von `activitypub_federation` 0.6.6 vorgegeben); Kachel-Datei wird nicht eingebettet. |
-| 2026-12-12 | §5.2      | `GET /healthz`, `/static/…`, `/tiles/saarland.pmtiles` ergänzt; Content Negotiation nach AP §3.2 präzisiert. |
-| 2026-12-12 | §5.3      | Tabellen- und Spaltennamen auf Englisch; Tabellen `instance` und `received_activity` neu; `actor` umfasst Verein und Relay; `delivery_job` mit signierendem Actor und letztem Fehler. |
-| 2026-12-12 | §5.5      | HTTP Signatures und Digest als [Konv] gekennzeichnet. |
-| 2026-12-12 | §5.7      | Konfigurationsfelder präzisiert, `debug` für die Entwicklung. |
+### 0.2 Change log
 
-### 0.3 Offene Fragen
+| Date       | Section | Change |
+|------------|---------|--------|
+| 2026-12-12 | all     | Imported from the Claude Docs document, sections numbered, acceptance criteria given IDs. |
+| 2026-12-12 | §0.3    | Open questions added (Q-01 to Q-04). |
+| 2026-12-12 | §2.2    | axum 0.7 (required by `activitypub_federation` 0.6.6); tile file is not embedded. |
+| 2026-12-12 | §5.2    | Added `GET /healthz`, `/static/…`, `/tiles/saarland.pmtiles`; content negotiation specified per AP §3.2. |
+| 2026-12-12 | §5.3    | Table and column names in English; new tables `instance` and `received_activity`; `actor` covers clubs and the relay; `delivery_job` stores the signing actor and the last error. |
+| 2026-12-12 | §5.5    | HTTP Signatures and Digest marked as conventions. |
+| 2026-12-12 | §5.7    | Configuration fields specified, `debug` for development. |
+| 2026-12-13 | all     | Translated to English; markers [Konv] → [Conv]; acceptance criteria renamed AK-xx → AC-xx. |
+| 2026-12-13 | §0.3    | Q-01 decided: RSVPs stay in Phase 2. |
 
-- **Q-01 Zusagen im MVP?** Die Projektbeschreibung nennt „Mastodon- und
-  Mobilizon-Nutzer können Vereinen folgen und Events zusagen“. Laut §4 sind
-  Zusagen (`Join`, Platzlimit, Warteliste) erst Phase 2; im MVP gilt
-  `joinMode: external` (§5.4). Bis zur Entscheidung gilt §4.
-- **Q-02 Markenrecherche** „ClubPub“ bei DPMA und EUIPO steht aus (§1).
-- **Q-03 Zurückstellen von Servern** mit dauerhaften Fehlern (§5.6): Schwellwert
-  und Dauer sind noch festzulegen.
-- **Q-04 Filterparameter** für Karte und Liste (§4 F-04, §5.2 `/karte.geojson`):
-  Namen und Format der Parameter für Kategorie, Ort und Datum sind festzulegen,
-  bevor AK-07 vollständig getestet werden kann.
+### 0.3 Open questions
 
-## 1. Kurzfazit
+- **Q-01 RSVPs in the MVP?** *Decided 2026-12-13:* No. The project brief says
+  "Mastodon and Mobilizon users can follow clubs and RSVP to events"; RSVPs
+  (`Join`, capacity limit, waiting list) remain Phase 2 as in §4. In the MVP,
+  `joinMode: external` applies (§5.4).
+- **Q-02 Trademark search** for "ClubPub" at DPMA and EUIPO is pending (§1).
+- **Q-03 Deferring servers** with persistent failures (§5.6): threshold and
+  duration are still to be defined.
+- **Q-04 Filter parameters** for map and list (§4 F-04, §5.2 `/karte.geojson`):
+  names and format of the parameters for category, place and date must be
+  defined before AC-07 can be tested completely.
 
-Entschieden ist **Rust**: eine einzelne Binary auf Basis von axum und
-`activitypub_federation` (Lemmy), mit SQLite, serverseitig gerenderten Templates
-und MapLibre für die Karte. Der Protokollteil (Signaturen, WebFinger, Inbox) ist
-damit fertig, und der Compiler fängt viele Fehler beim Verarbeiten fremder
-Fediverse-Daten ab.
+## 1. Summary
 
-Performance war nicht der entscheidende Grund. Bei einigen tausend Vereinen ist
-die Last klein. Go wäre ebenso tragfähig gewesen; Rust passt besser zur
-vorhandenen Erfahrung und bringt die vollständigere ActivityPub-Bibliothek mit.
+The decision is **Rust**: a single binary based on axum and
+`activitypub_federation` (Lemmy), with SQLite, server-side rendered templates
+and MapLibre for the map. The protocol part (signatures, WebFinger, inbox) comes
+ready-made, and the compiler catches many errors when processing foreign
+Fediverse data.
 
-**Name:** Die Software heißt **ClubPub** („Pub“ für ActivityPub und die
-Vereinskneipe). Eine Markenrecherche bei DPMA und EUIPO steht noch aus.
+Performance was not the deciding factor. With a few thousand clubs the load is
+small. Go would have been equally viable; Rust fits the existing experience
+better and comes with the more complete ActivityPub library.
+
+**Name:** The software is called **ClubPub** ("Pub" for ActivityPub and the
+club's local pub). A trademark search at DPMA and EUIPO is still pending.
 
 ## 2. Stack
 
-### 2.1 Stack-Vergleich
+### 2.1 Stack comparison
 
-| Kriterium | Go | Rust | Elixir | TypeScript |
+| Criterion | Go | Rust | Elixir | TypeScript |
 |---|---|---|---|---|
-| ActivityPub-Bibliothek | superseriousbusiness/activity (go-fed-Fork, von GoToSocial gepflegt, letzter Commit Jan. 2026); GoActivityPub (NLnet-gefördert seit Okt. 2025) | `activitypub_federation` 0.6.6 von Lemmy: Signaturen, WebFinger, Inbox, Zustell-Queue mit Retries, für axum und actix | Keine eigenständige; Code steckt in Mobilizon und Akkoma | Fedify: das vollständigste Framework |
-| HTTP Signatures | superseriousbusiness/httpsig (draft-cavage) | In der Bibliothek enthalten | Im jeweiligen Projekt | In Fedify enthalten |
-| Referenzprojekt | GoToSocial (SQLite oder Postgres, 250–350 MiB RAM) | Lemmy | Mobilizon, Akkoma | Hollo, Ghost |
-| Auslieferung | Eine statische Binary, auch ohne C-Compiler mit reinem Go-SQLite | Eine Binary, lange Kompilierzeiten | Erlang-Release, Laufzeitumgebung nötig | Node, Deno oder Bun plus Abhängigkeiten |
-| Einstieg und Beiträge Dritter | Leicht zu lernen, viele Entwickler | Steile Lernkurve | Kleine Community | Sehr leicht |
-| Passt zu den Vorgaben | Ja | Ja, aber aufwändiger | Teilweise | Nein (Node ausgeschlossen) |
+| ActivityPub library | superseriousbusiness/activity (go-fed fork maintained by GoToSocial, last commit Jan 2026); GoActivityPub (NLnet-funded since Oct 2025) | `activitypub_federation` 0.6.6 by Lemmy: signatures, WebFinger, inbox, delivery queue with retries, for axum and actix | None standalone; code lives inside Mobilizon and Akkoma | Fedify: the most complete framework |
+| HTTP Signatures | superseriousbusiness/httpsig (draft-cavage) | Included in the library | Inside each project | Included in Fedify |
+| Reference project | GoToSocial (SQLite or Postgres, 250–350 MiB RAM) | Lemmy | Mobilizon, Akkoma | Hollo, Ghost |
+| Delivery | One static binary, even without a C compiler using pure-Go SQLite | One binary, long compile times | Erlang release, runtime required | Node, Deno or Bun plus dependencies |
+| Onboarding and third-party contributions | Easy to learn, many developers | Steep learning curve | Small community | Very easy |
+| Fits the requirements | Yes | Yes, but more effort | Partly | No (Node excluded) |
 
-**Entscheidung:** Rust (12.12.2026), weil Erfahrung vorhanden ist und
-`activitypub_federation` den Protokollteil fertig mitbringt. Go bleibt im
-Vergleich als Begründung stehen.
+**Decision:** Rust (2026-12-12), because the experience exists and
+`activitypub_federation` provides the protocol part ready-made. Go remains in
+the comparison as rationale.
 
-### 2.2 Rust-Stack
+### 2.2 Rust stack
 
-- **Web:** axum 0.7 mit `activitypub_federation` 0.6.x für Signaturen, WebFinger und
-  Inbox-Verarbeitung. Die Bibliothek bindet axum 0.7 ein; ein Wechsel auf axum 0.8
-  erst mit einer stabilen Bibliotheksversion, die es unterstützt. Lizenz der
-  Bibliothek: AGPL-3.0, geprüft in ADR 0003.
-- **Objekte:** Eigene serde-Structs für Group, Event (FEP-8a8e plus
-  Mobilizon-Felder) und Note; beim Empfang tolerant parsen (`#[serde(default)]`,
-  unbekannte Felder ignorieren).
-- **Zustellung:** Die Queue der Bibliothek hält Aufträge im Speicher. Für den MVP
-  stattdessen eine eigene Tabelle `delivery_job` (§5.3) in SQLite und Versand per
-  `SendActivityTask`, damit nach einem Neustart nichts verloren geht.
-- **Datenbank:** SQLite im WAL-Modus über sqlx (zur Kompilierzeit geprüfte
-  Abfragen), Postgres später optional.
-- **Frontend:** serverseitige Templates (z. B. askama), wenig JavaScript, kein SPA-Build.
-- **Karte:** MapLibre GL JS mit einer selbst gehosteten PMTiles-Datei nur für das
-  Saarland, kein Tile-Server nötig.
-- **Auslieferung:** eine statische Binary (musl), Templates und statische Dateien
-  (CSS, JS, MapLibre) eingebettet. Ausgenommen ist die Kachel-Datei
-  (`saarland.pmtiles`, mehrere hundert MB): Sie liegt im Datenverzeichnis, wird mit
-  HTTP-Range-Anfragen ausgeliefert und separat gesichert (§5.7).
+- **Web:** axum 0.7 with `activitypub_federation` 0.6.x for signatures,
+  WebFinger and inbox processing. The library depends on axum 0.7; moving to
+  axum 0.8 only with a stable library version that supports it. Library
+  licence: AGPL-3.0, checked in ADR 0003.
+- **Objects:** Own serde structs for Group, Event (FEP-8a8e plus Mobilizon
+  fields) and Note; parse leniently on receipt (`#[serde(default)]`, ignore
+  unknown fields).
+- **Delivery:** The library's queue keeps jobs in memory. For the MVP, use an
+  own table `delivery_job` (§5.3) in SQLite instead and send via
+  `SendActivityTask`, so nothing is lost on restart.
+- **Database:** SQLite in WAL mode via sqlx (compile-time checked queries),
+  Postgres optional later.
+- **Frontend:** server-side templates (e.g. askama), little JavaScript, no SPA build.
+- **Map:** MapLibre GL JS with a self-hosted PMTiles file covering only the
+  Saarland, no tile server required.
+- **Delivery format:** one static binary (musl), templates and static files
+  (CSS, JS, MapLibre) embedded. The tile file (`saarland.pmtiles`, several
+  hundred MB) is excluded: it lives in the data directory, is served with HTTP
+  range requests and backed up separately (§5.7).
 
 ## 3. Performance
 
-Die Last entsteht nicht durch Seitenaufrufe, sondern durch die Verteilung an
-andere Server und durch Signaturen. Beides ist bei dieser Größe gut beherrschbar.
+Load does not come from page views but from distribution to other servers and
+from signatures. Both are easily manageable at this size.
 
-- **Verteilung:** Ein Termin eines Vereins mit 500 Followern auf 100 Servern
-  bedeutet dank `sharedInbox` rund 100 signierte POST-Anfragen, nicht 500. Bei
-  einigen tausend Vereinen und wenigen Terminen pro Woche sind das wenige
-  Anfragen pro Minute.
-- **Signaturen:** Pro ausgehender Anfrage eine RSA-Signatur, pro eingehender eine
-  Prüfung plus ein gecachter Abruf des fremden Schlüssels. Das sind Millisekunden.
-- **Echte Engpässe:** langsame oder tote fremde Server. Deshalb Zustellung
-  asynchron mit Timeouts, exponentiellem Backoff und Aufgeben nach einigen Tagen.
-- **SQLite:** Ein einzelner Schreiber reicht, solange Schreibzugriffe kurz sind.
-  WAL-Modus erlaubt parallele Lesezugriffe.
+- **Distribution:** An event of a club with 500 followers on 100 servers means
+  about 100 signed POST requests thanks to `sharedInbox`, not 500. With a few
+  thousand clubs and a few events per week, that is a few requests per minute.
+- **Signatures:** One RSA signature per outgoing request; per incoming request
+  one verification plus a cached fetch of the remote key. That takes milliseconds.
+- **Real bottlenecks:** slow or dead remote servers. Hence asynchronous delivery
+  with timeouts, exponential backoff and giving up after a few days.
+- **SQLite:** A single writer is enough as long as writes are short. WAL mode
+  allows concurrent reads.
 
-Die Zahlen sind Abschätzungen, keine Messungen. Ein Lasttest gehört in den Pilot.
+The figures are estimates, not measurements. A load test belongs in the pilot.
 
-## 4. MVP und spätere Features
+## 4. MVP and later features
 
 | Feature | MVP | Phase 2 | Phase 3 |
 |---|---|---|---|
-| F-01 Verein als Group-Actor, folgbar aus Mastodon und Mobilizon | Ja | | |
-| F-02 Termine (Event nach FEP-8a8e, Mobilizon-kompatibel) | Ja | | |
-| F-03 Mitteilungen (Note) | Ja | | |
-| F-04 Karte und Liste mit Filter (Kategorie, Ort, Datum) | Ja | | |
-| F-05 iCal- und RSS-Feed je Verein und global | Ja | | |
-| F-06 Posteingang für Erwähnungen und Antworten | Ja | | |
-| F-07 Vereinsregistrierung mit Selbsterklärung, Freischaltung durch Admin | Ja | | |
-| F-08 Moderation: Melden, Sperren, Server blockieren | Ja | | |
-| F-09 Relay-Actor für Mobilizon-Instanzen | Ja | | |
-| Zusagen per Join, Platzlimit, Warteliste (TentativeAccept) | | Ja | |
-| Zusage aus Mastodon per Umfrage, Webformular ohne Account | | Ja | |
-| Postcode-Verifizierung, Haken auf der Karte | | Ja | |
-| Fremde Vereine (Mobilizon-Gruppen) auf der Karte | | Ja | |
-| Erinnerungen per E-Mail | | Ja | |
-| Mehrere Vorstände pro Verein mit Rollen | | Ja | |
-| Eigene Domain pro Verein | | | Ja |
-| Kontoumzug (Move), Export | | | Ja |
-| Postgres als Option, mehrere Regionen | | | Ja |
-| RFC-9421-Signaturen | | | Ja, sobald Mastodon sie ausgehend nutzt |
+| F-01 Club as Group actor, followable from Mastodon and Mobilizon | Yes | | |
+| F-02 Events (Event per FEP-8a8e, Mobilizon-compatible) | Yes | | |
+| F-03 Announcements (Note) | Yes | | |
+| F-04 Map and list with filters (category, place, date) | Yes | | |
+| F-05 iCal and RSS feed per club and global | Yes | | |
+| F-06 Inbox for mentions and replies | Yes | | |
+| F-07 Club registration with self-declaration, approval by admin | Yes | | |
+| F-08 Moderation: report, suspend, block servers | Yes | | |
+| F-09 Relay actor for Mobilizon instances | Yes | | |
+| RSVP via Join, capacity limit, waiting list (TentativeAccept) | | Yes | |
+| RSVP from Mastodon via poll, web form without account | | Yes | |
+| Postcode verification, check mark on the map | | Yes | |
+| Foreign clubs (Mobilizon groups) on the map | | Yes | |
+| Email reminders | | Yes | |
+| Multiple board members per club with roles | | Yes | |
+| Own domain per club | | | Yes |
+| Account migration (Move), export | | | Yes |
+| Postgres as an option, multiple regions | | | Yes |
+| RFC 9421 signatures | | | Yes, once Mastodon uses them for outgoing requests |
 
-## 5. MVP-Spezifikation
+## 5. MVP specification
 
-Der MVP ist ein einzelner Server für eine Region. Vereine veröffentlichen Termine
-und Mitteilungen, die auf einer Karte erscheinen und ins Fediverse föderiert
-werden.
+The MVP is a single server for one region. Clubs publish events and
+announcements that appear on a map and are federated into the Fediverse.
 
-### 5.1 Rollen
+### 5.1 Roles
 
-- **Instanz-Admin:** schaltet Vereine frei, moderiert, blockiert Server.
-- **Vereinskonto:** ein Login pro Verein (E-Mail plus Passwort, Argon2id).
-  Personen sind keine Actors.
-- **Besucher:** sieht Karte, Vereine und Termine ohne Konto.
-- **Fediverse-Nutzer:** folgt, erwähnt, antwortet von Mastodon, Mobilizon usw. aus.
+- **Instance admin:** approves clubs, moderates, blocks servers.
+- **Club account:** one login per club (email plus password, Argon2id).
+  People are not actors.
+- **Visitor:** sees map, clubs and events without an account.
+- **Fediverse user:** follows, mentions, replies from Mastodon, Mobilizon etc.
 
-### 5.2 URL-Schema
+### 5.2 URL scheme
 
-| Pfad | Zweck |
+| Path | Purpose |
 |---|---|
-| `GET /healthz` | Betriebsprüfung für Reverse Proxy und Container: `200 OK`, Text `ok`, prüft die Datenbankverbindung |
-| `GET /.well-known/webfinger` | `acct:slug@domain` auflösen, RFC 7033 [Konv] |
-| `GET /.well-known/nodeinfo`, `/nodeinfo/2.1` | Software-Info [Konv] |
-| `GET /v/{slug}` | Verein: HTML oder AS2-JSON per Content Negotiation (siehe unten) |
-| `POST /v/{slug}/inbox` | Inbox des Vereins [Spec] |
-| `GET /v/{slug}/outbox` | Outbox als `OrderedCollection`, seitenweise [Spec] |
-| `GET /v/{slug}/followers`, `/following` | Nur `totalItems`, keine Liste (Datenschutz) |
-| `POST /inbox` | Shared Inbox [Spec 7.1.3] |
-| `GET /relay`, `POST /relay/inbox` | Relay-Actor für Mobilizon-Instanzen [Konv] |
-| `GET /e/{uuid}`, `GET /n/{uuid}` | Termin bzw. Mitteilung, HTML oder AS2 |
+| `GET /healthz` | Health check for reverse proxy and container: `200 OK`, body `ok`, checks the database connection |
+| `GET /.well-known/webfinger` | Resolve `acct:slug@domain`, RFC 7033 [Conv] |
+| `GET /.well-known/nodeinfo`, `/nodeinfo/2.1` | Software info [Conv] |
+| `GET /v/{slug}` | Club: HTML or AS2 JSON via content negotiation (see below) |
+| `POST /v/{slug}/inbox` | Club inbox [Spec] |
+| `GET /v/{slug}/outbox` | Outbox as `OrderedCollection`, paged [Spec] |
+| `GET /v/{slug}/followers`, `/following` | Only `totalItems`, no list (privacy) |
+| `POST /inbox` | Shared inbox [Spec 7.1.3] |
+| `GET /relay`, `POST /relay/inbox` | Relay actor for Mobilizon instances [Conv] |
+| `GET /e/{uuid}`, `GET /n/{uuid}` | Event or announcement, HTML or AS2 |
 | `GET /v/{slug}.ics`, `/v/{slug}.rss`, `/termine.ics` | Feeds |
-| `GET /karte.geojson` | Vereine und kommende Termine für die Karte |
-| `GET /` | Startseite mit Karte und Liste |
-| `GET /static/{pfad}` | Eingebettete statische Dateien (CSS, JS, MapLibre GL JS, pmtiles.js) |
-| `GET /tiles/saarland.pmtiles` | Kachel-Datei aus dem Datenverzeichnis, mit HTTP-Range-Unterstützung |
+| `GET /karte.geojson` | Clubs and upcoming events for the map |
+| `GET /` | Home page with map and list |
+| `GET /static/{path}` | Embedded static files (CSS, JS, MapLibre GL JS, pmtiles.js) |
+| `GET /tiles/saarland.pmtiles` | Tile file from the data directory, with HTTP range support |
 
-**Content Negotiation [Spec 3.2]:** Enthält der `Accept`-Header
-`application/ld+json; profile="https://www.w3.org/ns/activitystreams"` oder
-`application/activity+json`, wird das AS2-Objekt mit
-`Content-Type: application/activity+json` ausgeliefert, sonst HTML. Das gilt für
-`/v/{slug}`, `/e/{uuid}`, `/n/{uuid}` und `/relay`.
+**Content negotiation [Spec 3.2]:** If the `Accept` header contains
+`application/ld+json; profile="https://www.w3.org/ns/activitystreams"` or
+`application/activity+json`, the AS2 object is served with
+`Content-Type: application/activity+json`, otherwise HTML. This applies to
+`/v/{slug}`, `/e/{uuid}`, `/n/{uuid}` and `/relay`.
 
-### 5.3 Datenmodell (SQLite)
+### 5.3 Data model (SQLite)
 
-Tabellen- und Spaltennamen sind englisch. Zeitpunkte als RFC-3339-Text in UTC.
+Table and column names are English. Timestamps as RFC 3339 text in UTC.
 
-| Tabelle | Wichtige Felder | Migration |
+| Table | Key fields | Migration |
 |---|---|---|
-| `instance` | id (immer 1), domain, name, description, created_at | 1 |
-| `actor` | id, kind (`group` = Verein, `relay`), slug (unveränderlich), ap_id, name, summary, category, register_nr, website, street, postal_code, locality, lat, lon, osm_ref, status (pending, active, suspended), private_key_pem, public_key_pem, created_at, updated_at | 1 |
+| `instance` | id (always 1), domain, name, description, created_at | 1 |
+| `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category, register_nr, website, street, postal_code, locality, lat, lon, osm_ref, status (pending, active, suspended), private_key_pem, public_key_pem, created_at, updated_at | 1 |
 | `event` | uuid, actor_id, name, content, start_time, end_time, timezone, all_day, status (scheduled, cancelled, postponed), location_name, street, postal_code, locality, lat, lon, published, updated, deleted | 1 |
-| `follower` | id, local_actor_id (Verein oder Relay), remote_actor_id (URI), follow_activity_id, created_at | 1 |
-| `delivery_job` | id, actor_id (signierender Actor), inbox_url, payload, attempts, next_attempt_at, status (pending, done, failed), last_error, created_at | 1 |
-| `account` | id, actor_id, email, pw_hash, is_admin | später |
-| `note` | uuid, actor_id, content, in_reply_to, published, deleted | später |
-| `remote_actor` | id (URI), inbox, shared_inbox, public_key_pem, fetched_at | später |
-| `inbox_item` | activity_id (eindeutig), actor_id, kind, remote_actor, object_json, read | später |
-| `received_activity` | activity_id (eindeutig), received_at – Duplikaterkennung (§5.5) | später |
-| `report`, `domain_block` | Moderation | später |
+| `follower` | id, local_actor_id (club or relay), remote_actor_id (URI), follow_activity_id, created_at | 1 |
+| `delivery_job` | id, actor_id (signing actor), inbox_url, payload, attempts, next_attempt_at, status (pending, done, failed), last_error, created_at | 1 |
+| `account` | id, actor_id, email, pw_hash, is_admin | later |
+| `note` | uuid, actor_id, content, in_reply_to, published, deleted | later |
+| `remote_actor` | id (URI), inbox, shared_inbox, public_key_pem, fetched_at | later |
+| `inbox_item` | activity_id (unique), actor_id, kind, remote_actor, object_json, read | later |
+| `received_activity` | activity_id (unique), received_at – duplicate detection (§5.5) | later |
+| `report`, `domain_block` | Moderation | later |
 
-Zuordnung zu den früheren deutschen Namen: `vereine` → `actor` (kind `group`),
+Mapping to the former German names: `vereine` → `actor` (kind `group`),
 `konten` → `account`, `termine` → `event`, `mitteilungen` → `note`,
 `remote_actors` → `remote_actor`, `follower` → `follower`, `posteingang` →
 `inbox_item`, `zustellungen` → `delivery_job`, `meldungen` → `report`,
 `domain_blocks` → `domain_block`.
 
-### 5.4 Ausgehende Objekte
+### 5.4 Outgoing objects
 
-**Verein** (gekürzt):
+**Club** (abridged):
 
 ```json
 {
@@ -222,84 +225,85 @@ Zuordnung zu den früheren deutschen Namen: `vereine` → `actor` (kind `group`)
 }
 ```
 
-**Termin:** `type: Event` mit `name`, `startTime`, `endTime`, `timezone`,
-`content`, `attributedTo` = Verein, `location` als `Place` mit `address`
-(`PostalAddress`) und Koordinaten, `joinMode: external` mit
-`externalParticipationUrl` auf die eigene Terminseite (im MVP keine Zusagen per
-Föderation). Adressierung `to: Public`, `cc: followers`. Datum und Ort stehen
-zusätzlich im `content`, weil Mastodon nur Titel und Link zeigt. Keine Anhänge
-vom Typ `Image` (bricht Mobilizon); Banner später erst nach Test.
+**Event:** `type: Event` with `name`, `startTime`, `endTime`, `timezone`,
+`content`, `attributedTo` = club, `location` as `Place` with `address`
+(`PostalAddress`) and coordinates, `joinMode: external` with
+`externalParticipationUrl` pointing to the own event page (no RSVPs via
+federation in the MVP). Addressing `to: Public`, `cc: followers`. Date and
+place are additionally included in `content`, because Mastodon shows only the
+title and link. No attachments of type `Image` (breaks Mobilizon); banners
+later, only after testing.
 
-### 5.5 Eingehende Activities
+### 5.5 Incoming activities
 
-| Activity | Ziel | Verhalten |
+| Activity | Target | Behaviour |
 |---|---|---|
-| `Follow` | Verein | Automatisch `Accept`, Follower speichern [Spec 7.5] |
-| `Follow` | Relay | `Accept`; danach jedes öffentliche neue oder geänderte Event per `Announce` an den Relay-Follower [Konv] |
-| `Undo{Follow}` | Verein, Relay | Follower entfernen |
-| `Create{Note}` mit Erwähnung oder `inReplyTo` auf eigenes Objekt | Verein | In den Posteingang |
-| `Like`, `Announce` | eigenes Objekt | Zähler erhöhen |
-| `Update{Person/Group/Service}` | – | Gecachten Actor aktualisieren |
-| `Delete` (Objekt oder Actor) | – | Gespeicherte Daten des Absenders löschen |
-| `Flag` | Verein oder Objekt | In die Moderationsliste |
-| alles andere | – | Mit 202 annehmen und verwerfen |
+| `Follow` | Club | Automatic `Accept`, store follower [Spec 7.5] |
+| `Follow` | Relay | `Accept`; afterwards every public new or updated event via `Announce` to the relay follower [Conv] |
+| `Undo{Follow}` | Club, relay | Remove follower |
+| `Create{Note}` with mention or `inReplyTo` to an own object | Club | Into the club inbox |
+| `Like`, `Announce` | Own object | Increment counter |
+| `Update{Person/Group/Service}` | – | Update cached actor |
+| `Delete` (object or actor) | – | Delete stored data of the sender |
+| `Flag` | Club or object | Into the moderation list |
+| anything else | – | Accept with 202 and discard |
 
-**Eingang immer:** Signatur prüfen (HTTP Signatures nach
-draft-cavage-http-signatures-12, rsa-sha256 [Konv]), keyId-Besitzer muss dem
-`actor` der Activity entsprechen, `Digest`-Header prüfen [Konv], `Date` in einem
-engen Zeitfenster, Domain-Blockliste anwenden, Duplikate über `id` verwerfen, dann
-`202 Accepted` und asynchron verarbeiten.
+**Always on receipt:** verify the signature (HTTP Signatures per
+draft-cavage-http-signatures-12, rsa-sha256 [Conv]); the keyId owner must match
+the activity's `actor`; verify the `Digest` header [Conv]; `Date` within a
+narrow time window; apply the domain block list; discard duplicates by `id`;
+then respond `202 Accepted` and process asynchronously.
 
-Hinweis: ActivityPub selbst schreibt kein Authentifizierungsverfahren vor
-[Spec B.1]. HTTP Signatures sind eine Mastodon-Konvention, ohne die keine
-Föderation mit Mastodon und Mobilizon möglich ist. Ausgehende Zustellungen (§5.6)
-werden ebenso signiert [Konv].
+Note: ActivityPub itself does not prescribe an authentication mechanism
+[Spec B.1]. HTTP Signatures are a Mastodon convention without which federation
+with Mastodon and Mobilizon is impossible. Outgoing deliveries (§5.6) are
+signed the same way [Conv].
 
-### 5.6 Zustellung
+### 5.6 Delivery
 
-- Ziel-Inboxen über `sharedInbox` bündeln, sonst einzelne Inbox.
-- Jede Zustellung signiert, Timeout 10 s, Backoff über etwa 3 Tage, danach
-  aufgeben; Server mit dauerhaften Fehlern zurückstellen.
-- `Update{Event}` bei Änderung, `Delete` mit `Tombstone` bei Löschung,
-  `Delete{Group}` wenn ein Verein gelöscht wird.
+- Bundle target inboxes via `sharedInbox`, otherwise the individual inbox.
+- Every delivery signed, timeout 10 s, backoff over roughly 3 days, then give
+  up; defer servers with persistent failures.
+- `Update{Event}` on change, `Delete` with `Tombstone` on deletion,
+  `Delete{Group}` when a club is deleted.
 
-### 5.7 Betrieb
+### 5.7 Operations
 
-- Eine Binary, eine Konfigurationsdatei (Domain, Datenpfad, SMTP optional,
-  Admin-E-Mail), eine SQLite-Datei; TLS über einen Reverse Proxy wie Caddy.
-  Konfiguration im TOML-Format: `domain`, `listen` (Adresse und Port),
-  `data_dir` (enthält `clubpub.sqlite` und `saarland.pmtiles`), `admin_email`,
-  optional `[smtp]` (host, port, username, password, from) und `debug`
-  (Standard `false`; erlaubt Föderation über `http` und mit `localhost`, nur für
-  die Entwicklung). `domain` ist ein reiner Hostname ohne Schema und Port. Pfad
-  per Kommandozeilenargument, Standard `config.toml`.
-- Backup: SQLite-Online-Backup in eine Datei, dazu die Kachel-Datei.
-- Datenschutz: kein Tracking, keine externen Skripte, IP-Logs höchstens 7 Tage.
+- One binary, one configuration file (domain, data path, optional SMTP, admin
+  email), one SQLite file; TLS via a reverse proxy such as Caddy.
+  Configuration in TOML: `domain`, `listen` (address and port), `data_dir`
+  (contains `clubpub.sqlite` and `saarland.pmtiles`), `admin_email`, optional
+  `[smtp]` (host, port, username, password, from) and `debug` (default
+  `false`; allows federation over `http` and with `localhost`, development
+  only). `domain` is a plain host name without scheme and port. Path via
+  command-line argument, default `config.toml`.
+- Backup: SQLite online backup into a file, plus the tile file.
+- Privacy: no tracking, no external scripts, IP logs kept at most 7 days.
 
-### 5.8 Akzeptanzkriterien
+### 5.8 Acceptance criteria
 
-- **AK-01** Ein Mastodon-Konto findet `@tv-musterdorf@vereine.example` per Suche und kann folgen.
-- **AK-02** Ein neuer Termin erscheint innerhalb von einer Minute in der
-  Mastodon-Timeline des Followers, mit Datum und Ort im Text.
-- **AK-03** Eine Mobilizon-Instanz folgt dem Relay und listet den Termin öffentlich.
-- **AK-04** Ein Mobilizon-Nutzer folgt einem Verein und sieht dessen Termine.
-- **AK-05** Eine Antwort aus Mastodon landet im Posteingang des Vereins.
-- **AK-06** Ändern und Löschen eines Termins kommt bei Mastodon und Mobilizon an.
-- **AK-07** Die Karte zeigt alle aktiven Vereine und kommenden Termine, filterbar
-  nach Kategorie und Datum.
-- **AK-08** Der iCal-Feed lässt sich in einen Kalender einbinden.
-- **AK-09** Unsignierte oder falsch signierte Anfragen an die Inbox werden mit 401 abgelehnt.
-- **AK-10** Installation auf einem frischen Server mit Binary, Konfigurationsdatei
-  und Caddy in unter 15 Minuten.
+- **AC-01** A Mastodon account finds `@tv-musterdorf@vereine.example` via search and can follow it.
+- **AC-02** A new event appears in the follower's Mastodon timeline within one
+  minute, with date and place in the text.
+- **AC-03** A Mobilizon instance follows the relay and lists the event publicly.
+- **AC-04** A Mobilizon user follows a club and sees its events.
+- **AC-05** A reply from Mastodon lands in the club's inbox.
+- **AC-06** Updating and deleting an event reaches Mastodon and Mobilizon.
+- **AC-07** The map shows all active clubs and upcoming events, filterable by
+  category and date.
+- **AC-08** The iCal feed can be subscribed to in a calendar.
+- **AC-09** Unsigned or incorrectly signed requests to the inbox are rejected with 401.
+- **AC-10** Installation on a fresh server with binary, configuration file and
+  Caddy in under 15 minutes.
 
-## 6. Quellen
+## 6. Sources
 
-- [GoToSocial-Doku](https://docs.gotosocial.org/en/)
+- [GoToSocial documentation](https://docs.gotosocial.org/en/)
 - [superseriousbusiness/activity](https://codeberg.org/superseriousbusiness/activity)
 - [superseriousbusiness/httpsig](https://pkg.go.dev/code.superseriousbusiness.org/httpsig)
-- [GoActivityPub bei NLnet](https://nlnet.nl/project/GoActivityPub/)
+- [GoActivityPub at NLnet](https://nlnet.nl/project/GoActivityPub/)
 - [activitypub_federation (Rust)](https://docs.rs/activitypub_federation)
-- [Mobilizon ActivityPub-Doku](https://docs.mobilizon.org/5.%20Interoperability/1.activity_pub/)
+- [Mobilizon ActivityPub documentation](https://docs.mobilizon.org/5.%20Interoperability/1.activity_pub/)
 - [FEP-8a8e](https://fediverse.codeberg.page/fep/fep/8a8e/)
 - [W3C ActivityPub](https://www.w3.org/TR/activitypub/)
-- [Vorgänger-Bericht: Saarland im Fediverse](https://claude.ai/artifact/XjUDgw7pJtXAysop9TRNF2)
+- [Predecessor report: Saarland in the Fediverse](https://claude.ai/artifact/XjUDgw7pJtXAysop9TRNF2)

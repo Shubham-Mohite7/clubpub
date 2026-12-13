@@ -1,30 +1,29 @@
-# 0002 – Rust, axum 0.7 und activitypub_federation 0.6
+# 0002 – Rust, axum 0.7 and activitypub_federation 0.6
 
-- Status: Angenommen
-- Datum: 2026-12-12
+- Status: Accepted
+- Date: 2026-12-12
 - Spec: §1, §2
 
-## Kontext
+## Context
 
-Die Spec (§2.1) begründet die Wahl von Rust und `activitypub_federation` (Lemmy).
-Die Bibliothek liegt stabil als 0.6.6 vor; 0.7 ist nur als Beta veröffentlicht.
-Version 0.6.6 hängt von **axum 0.7** ab (Middleware `FederationMiddleware`,
-Extraktor `ActivityData`). Aktuell ist axum 0.8.
+The spec (§2.1) justifies the choice of Rust and `activitypub_federation`
+(Lemmy). The library is stable at 0.6.6; 0.7 is only published as a beta.
+Version 0.6.6 depends on **axum 0.7** (middleware `FederationMiddleware`,
+extractor `ActivityData`). The current axum release is 0.8.
 
-## Entscheidung
+## Decision
 
-- Rust Edition 2021, axum **0.7.x**, `activitypub_federation` **0.6.x** mit
-  Feature `axum` (ohne actix-web).
-- askama für serverseitige Templates; askama ≥ 0.13 hat keine axum-Integration
-  mehr, Templates werden zu `String` gerendert und als `Html` ausgeliefert.
-- `tokio` als Laufzeit, `tracing` für Logs.
-- Die Anwendung ist eine Bibliothek (`src/lib.rs`) plus dünnes `src/main.rs`,
-  damit Integrationstests den Router direkt ansprechen können.
+- Rust edition 2021, axum **0.7.x**, `activitypub_federation` **0.6.x** with
+  the `axum` feature (without actix-web).
+- askama for server-side templates; askama ≥ 0.13 no longer ships an axum
+  integration, so templates are rendered to `String` and returned as `Html`.
+- `tokio` as runtime, `tracing` for logs.
+- The application is a library (`src/lib.rs`) plus a thin `src/main.rs`, so
+  integration tests can call the router directly.
 
-## Konsequenzen
+## Consequences
 
-- Kein Wechsel auf axum 0.8, solange keine stabile `activitypub_federation`-Version
-  dies unterstützt. Ein Upgrade betrifft dann vor allem `web::routes` und
-  `federation::inbox`.
-- `reqwest` in der Bibliothek nutzt rustls (ring); keine OpenSSL-Abhängigkeit,
-  was die statische musl-Binary erleichtert.
+- No move to axum 0.8 until a stable `activitypub_federation` version supports
+  it. Such an upgrade mainly affects `web::routes` and `federation::inbox`.
+- `reqwest` in the library uses rustls (ring); no OpenSSL dependency, which
+  makes the static musl binary easier.

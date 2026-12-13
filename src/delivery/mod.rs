@@ -1,10 +1,10 @@
-//! Persistente Zustell-Queue in SQLite (Tabelle `delivery_job`).
+//! Persistent delivery queue in SQLite (table `delivery_job`).
 //!
-//! Ersetzt die In-Memory-Queue von `activitypub_federation`, damit nach einem
-//! Neustart nichts verloren geht. Versand je Job per `SendActivityTask`
-//! (Signatur nach draft-cavage [Konv]).
+//! Replaces the in-memory queue of `activitypub_federation`, so nothing is
+//! lost on restart. Each job is sent via `SendActivityTask` (signature per
+//! draft-cavage [Conv]).
 //!
-//! Spec: §2.2 (Zustellung), §5.6 Zustellung, ADR 0004
+//! Spec: §2.2 (delivery), §5.6 Delivery, ADR 0004
 
 pub mod worker;
 
@@ -13,15 +13,15 @@ use crate::error::{Error, Result};
 use crate::federation::FedData;
 use url::Url;
 
-/// Legt Zustell-Jobs für eine Activity an: je Ziel-Server ein Job, gebündelt
-/// über `sharedInbox`, sonst die einzelne Inbox.
+/// Creates delivery jobs for an activity: one job per target server, bundled
+/// via `sharedInbox`, otherwise the individual inbox.
 ///
-/// Spec: §5.6 Zustellung
+/// Spec: §5.6 Delivery
 pub async fn enqueue(
     _actor: &Actor,
     _activity: &serde_json::Value,
     _inboxes: Vec<Url>,
     _data: &FedData,
 ) -> Result<()> {
-    Err(Error::NotImplemented("§5.6 Zustellung: enqueue"))
+    Err(Error::NotImplemented("§5.6 Delivery: enqueue"))
 }

@@ -1,24 +1,24 @@
-//! Fehlertyp der Anwendung und Abbildung auf HTTP-Statuscodes.
+//! Application error type and mapping to HTTP status codes.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-/// Ergebnis-Typ der Anwendung.
+/// Result type of the application.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Anwendungsfehler.
+/// Application error.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Funktion ist laut Spec vorgesehen, aber noch nicht gebaut.
-    /// Enthält den Spec-Abschnitt, z. B. `"§5.5 Eingehende Activities"`.
-    #[error("noch nicht implementiert (Spec {0})")]
+    /// Defined by the spec but not built yet.
+    /// Holds the spec section, e.g. `"§5.5 Incoming activities"`.
+    #[error("not implemented yet (spec {0})")]
     NotImplemented(&'static str),
-    #[error("nicht gefunden")]
+    #[error("not found")]
     NotFound,
-    #[error("ungültige Anfrage: {0}")]
+    #[error("bad request: {0}")]
     BadRequest(String),
-    /// Fehlende oder ungültige HTTP-Signatur (Spec §5.5, AK-09) [Konv].
-    #[error("nicht autorisiert")]
+    /// Missing or invalid HTTP signature (spec §5.5, AC-09) [Conv].
+    #[error("unauthorized")]
     Unauthorized,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -29,7 +29,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// HTTP-Status für diesen Fehler.
+    /// HTTP status for this error.
     pub fn status(&self) -> StatusCode {
         match self {
             Error::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
@@ -47,8 +47,8 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = self.status();
         if status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED {
-            tracing::error!(error = %self, "Interner Fehler");
-            return (status, "Interner Fehler").into_response();
+            tracing::error!(error = %self, "internal error");
+            return (status, "internal error").into_response();
         }
         (status, self.to_string()).into_response()
     }

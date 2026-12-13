@@ -1,32 +1,32 @@
-//! Activities: Verarbeitung eingehender und Erzeugung ausgehender Activities.
+//! Activities: processing incoming and creating outgoing activities.
 //!
-//! Spec: §5.5 Eingehende Activities, §5.6 Zustellung
+//! Spec: §5.5 Incoming activities, §5.6 Delivery
 
 use crate::db::models::{Actor, Event};
 use crate::error::{Error, Result};
 use crate::federation::FedData;
 
-/// Verarbeitet eine bereits verifizierte eingehende Activity asynchron nach der
-/// Tabelle in Spec §5.5:
+/// Processes an already verified incoming activity asynchronously, following
+/// the table in spec §5.5:
 ///
-/// | Activity | Verhalten |
+/// | Activity | Behaviour |
 /// |---|---|
-/// | `Follow` an Verein | `Accept`, Follower speichern [Spec 7.5] |
-/// | `Follow` an Relay | `Accept`, danach Events per `Announce` [Konv] |
-/// | `Undo{Follow}` | Follower entfernen [Spec 7.5] |
-/// | `Create{Note}` mit Erwähnung/Antwort | Posteingang |
-/// | `Like`, `Announce` | Zähler erhöhen |
-/// | `Update{Person/Group/Service}` | Actor-Cache aktualisieren |
-/// | `Delete` | Daten des Absenders löschen |
-/// | `Flag` | Moderationsliste |
-/// | alles andere | verwerfen (Eingang wurde bereits mit 202 bestätigt) |
+/// | `Follow` to club | `Accept`, store follower [Spec 7.5] |
+/// | `Follow` to relay | `Accept`, then events via `Announce` [Conv] |
+/// | `Undo{Follow}` | Remove follower [Spec 7.5] |
+/// | `Create{Note}` with mention/reply | Club inbox |
+/// | `Like`, `Announce` | Increment counter |
+/// | `Update{Person/Group/Service}` | Update actor cache |
+/// | `Delete` | Delete the sender's data |
+/// | `Flag` | Moderation list |
+/// | anything else | Discard (receipt was already acknowledged with 202) |
 ///
-/// Spec: §5.5 Eingehende Activities
+/// Spec: §5.5 Incoming activities
 pub async fn handle_inbound(_activity: serde_json::Value, _data: &FedData) -> Result<()> {
-    Err(Error::NotImplemented("§5.5 Eingehende Activities"))
+    Err(Error::NotImplemented("§5.5 Incoming activities"))
 }
 
-/// Erzeugt `Accept{Follow}` als Antwort auf ein `Follow` [Spec 7.5].
+/// Creates `Accept{Follow}` in response to a `Follow` [Spec 7.5].
 ///
 /// Spec: §5.5 Follow
 pub fn accept_follow(
@@ -37,38 +37,38 @@ pub fn accept_follow(
     Err(Error::NotImplemented("§5.5 Follow → Accept"))
 }
 
-/// Erzeugt `Create{Event}` für einen neuen Termin, adressiert `to: Public`,
+/// Creates `Create{Event}` for a new event, addressed `to: Public`,
 /// `cc: followers` [Spec 7.1.1].
 ///
-/// Spec: §5.4 Termin, §5.6 Zustellung (AK-02)
+/// Spec: §5.4 Event, §5.6 Delivery (AC-02)
 pub fn create_event(_actor: &Actor, _event: &Event, _data: &FedData) -> Result<serde_json::Value> {
     Err(Error::NotImplemented("§5.6 Create{Event}"))
 }
 
-/// Erzeugt `Update{Event}` bei Änderung eines Termins [Spec 7.3].
+/// Creates `Update{Event}` when an event changes [Spec 7.3].
 ///
-/// Spec: §5.6 Zustellung (AK-06)
+/// Spec: §5.6 Delivery (AC-06)
 pub fn update_event(_actor: &Actor, _event: &Event, _data: &FedData) -> Result<serde_json::Value> {
     Err(Error::NotImplemented("§5.6 Update{Event}"))
 }
 
-/// Erzeugt `Delete` mit `Tombstone` beim Löschen eines Termins [Spec 7.4].
+/// Creates `Delete` with `Tombstone` when an event is deleted [Spec 7.4].
 ///
-/// Spec: §5.6 Zustellung (AK-06)
+/// Spec: §5.6 Delivery (AC-06)
 pub fn delete_event(_actor: &Actor, _event: &Event, _data: &FedData) -> Result<serde_json::Value> {
     Err(Error::NotImplemented("§5.6 Delete{Event}"))
 }
 
-/// Erzeugt `Delete{Group}`, wenn ein Verein gelöscht wird [Spec 7.4].
+/// Creates `Delete{Group}` when a club is deleted [Spec 7.4].
 ///
-/// Spec: §5.6 Zustellung
+/// Spec: §5.6 Delivery
 pub fn delete_group(_actor: &Actor, _data: &FedData) -> Result<serde_json::Value> {
     Err(Error::NotImplemented("§5.6 Delete{Group}"))
 }
 
-/// Erzeugt `Announce{Event}` vom Relay an seine Follower [Konv: Mobilizon].
+/// Creates `Announce{Event}` from the relay to its followers [Conv: Mobilizon].
 ///
-/// Spec: §5.5 Follow an Relay (AK-03)
+/// Spec: §5.5 Follow to relay (AC-03)
 pub fn relay_announce(
     _relay: &Actor,
     _event: &Event,

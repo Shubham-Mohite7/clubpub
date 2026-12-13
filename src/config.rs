@@ -1,41 +1,41 @@
-//! Konfiguration aus einer TOML-Datei.
+//! Configuration from a TOML file.
 //!
-//! Spec: §5.7 Betrieb
+//! Spec: §5.7 Operations
 
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-/// Dateiname der SQLite-Datenbank im Datenverzeichnis.
+/// File name of the SQLite database in the data directory.
 pub const DATABASE_FILE: &str = "clubpub.sqlite";
-/// Dateiname der Kachel-Datei im Datenverzeichnis (ADR 0006).
+/// File name of the tile file in the data directory (ADR 0006).
 pub const TILES_FILE: &str = "saarland.pmtiles";
 
-/// Instanzkonfiguration.
+/// Instance configuration.
 ///
-/// Spec: §5.7 Betrieb
+/// Spec: §5.7 Operations
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Öffentlicher Hostname ohne Schema und Port, z. B. `vereine.example`.
+    /// Public host name without scheme and port, e.g. `vereine.example`.
     pub domain: String,
-    /// Adresse, auf der der HTTP-Server lauscht.
+    /// Address the HTTP server listens on.
     pub listen: SocketAddr,
-    /// Datenverzeichnis mit SQLite-Datei und Kachel-Datei.
+    /// Data directory holding the SQLite file and the tile file.
     pub data_dir: PathBuf,
-    /// E-Mail-Adresse des Instanz-Admins.
+    /// Email address of the instance admin.
     pub admin_email: String,
-    /// Entwicklungsmodus: erlaubt Föderation über `http` und mit `localhost`.
+    /// Development mode: allows federation over `http` and with `localhost`.
     #[serde(default)]
     pub debug: bool,
-    /// Optionaler SMTP-Zugang.
+    /// Optional SMTP access.
     #[serde(default)]
     pub smtp: Option<SmtpConfig>,
 }
 
-/// SMTP-Zugang für ausgehende E-Mails.
+/// SMTP access for outgoing email.
 ///
-/// Spec: §5.7 Betrieb (optional)
+/// Spec: §5.7 Operations (optional)
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmtpConfig {
@@ -47,13 +47,13 @@ pub struct SmtpConfig {
 }
 
 impl Config {
-    /// Liest und prüft die Konfiguration aus einer Datei.
+    /// Reads and validates the configuration from a file.
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)?;
         Self::parse(&text)
     }
 
-    /// Parst und prüft die Konfiguration aus TOML-Text.
+    /// Parses and validates the configuration from TOML text.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let config: Config = toml::from_str(text)?;
         config.validate()?;
@@ -68,23 +68,23 @@ impl Config {
                 .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
         anyhow::ensure!(
             valid_domain,
-            "domain muss ein reiner Hostname ohne Schema und Port sein: {:?}",
+            "domain must be a plain host name without scheme and port: {:?}",
             self.domain
         );
         Ok(())
     }
 
-    /// Pfad der SQLite-Datenbank.
+    /// Path of the SQLite database.
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE)
     }
 
-    /// Pfad der PMTiles-Datei.
+    /// Path of the PMTiles file.
     pub fn tiles_path(&self) -> PathBuf {
         self.data_dir.join(TILES_FILE)
     }
 
-    /// Basis-URL der Instanz (`https://domain`, im Debug-Modus `http://domain`).
+    /// Base URL of the instance (`https://domain`, `http://domain` in debug mode).
     pub fn base_url(&self) -> String {
         let scheme = if self.debug { "http" } else { "https" };
         format!("{scheme}://{}", self.domain)
@@ -96,7 +96,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn beispielkonfiguration_ist_gueltig() {
+    fn example_config_is_valid() {
         let config = Config::parse(include_str!("../config.example.toml")).unwrap();
         assert_eq!(config.domain, "vereine.example");
         assert!(!config.debug);
@@ -108,15 +108,12 @@ mod tests {
     }
 
     #[test]
-    fn domain_mit_schema_oder_port_wird_abgelehnt() {
+    fn domain_with_scheme_or_port_is_rejected() {
         for domain in ["https://vereine.example", "vereine.example:8080", ""] {
             let text = format!(
                 "domain = {domain:?}\nlisten = \"127.0.0.1:8080\"\ndata_dir = \"d\"\nadmin_email = \"a@b\"\n"
             );
-            assert!(
-                Config::parse(&text).is_err(),
-                "{domain} sollte ungültig sein"
-            );
+            assert!(Config::parse(&text).is_err(), "{domain} should be invalid");
         }
     }
 }

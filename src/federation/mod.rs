@@ -1,10 +1,10 @@
-//! Föderation: Actors, Objekte, Activities, Inbox/Outbox, WebFinger, NodeInfo.
+//! Federation: actors, objects, activities, inbox/outbox, WebFinger, NodeInfo.
 //!
-//! Basis ist `activitypub_federation` 0.6 (ADR 0002). Die bibliothekseigene
-//! In-Memory-Queue wird nicht genutzt; ausgehende Activities laufen über
+//! Built on `activitypub_federation` 0.6 (ADR 0002). The library's own
+//! in-memory queue is not used; outgoing activities go through
 //! [`crate::delivery`] (ADR 0004).
 //!
-//! Spec: §5.2 URL-Schema, §5.4 Ausgehende Objekte, §5.5 Eingehende Activities
+//! Spec: §5.2 URL scheme, §5.4 Outgoing objects, §5.5 Incoming activities
 
 pub mod activities;
 pub mod actors;
@@ -17,15 +17,15 @@ pub mod webfinger;
 use crate::state::AppState;
 use activitypub_federation::config::{Data, FederationConfig};
 
-/// Request-Daten der Föderationsbibliothek mit unserem Anwendungszustand.
+/// Request data of the federation library with our application state.
 pub type FedData = Data<AppState>;
 
-/// AS2-Medientyp für ausgehende Objekte [Spec 3.2].
+/// AS2 media type for outgoing objects [Spec 3.2].
 pub const ACTIVITY_JSON: &str = "application/activity+json";
 
-/// Erzeugt die Föderationskonfiguration für die Instanz.
+/// Creates the federation configuration for the instance.
 ///
-/// Spec: §2.2 Rust-Stack, §5.7 Betrieb (`domain`, `debug`)
+/// Spec: §2.2 Rust stack, §5.7 Operations (`domain`, `debug`)
 pub async fn config(state: AppState) -> anyhow::Result<FederationConfig<AppState>> {
     let domain = state.config.domain.clone();
     let debug = state.config.debug;

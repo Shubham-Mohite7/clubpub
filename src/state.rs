@@ -1,11 +1,11 @@
-//! Gemeinsamer Anwendungszustand, über `activitypub_federation::config::Data`
-//! in jedem Handler verfügbar.
+//! Shared application state, available in every handler via
+//! `activitypub_federation::config::Data`.
 
 use crate::config::Config;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
-/// Anwendungszustand (günstig zu klonen).
+/// Application state (cheap to clone).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,

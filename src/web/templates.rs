@@ -1,4 +1,4 @@
-//! askama-Templates (zur Kompilierzeit übersetzt, liegen in `templates/`).
+//! askama templates (compiled at build time, located in `templates/`).
 //!
 //! Spec: §2.2 Frontend
 
@@ -6,22 +6,22 @@ use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
-/// Startseite mit Karte und Liste.
+/// Home page with map and list.
 ///
-/// Spec: §4 F-04 Karte und Liste, §5.2 (`GET /`)
+/// Spec: §4 F-04 Map and list, §5.2 (`GET /`)
 #[derive(Template)]
 #[template(path = "index.html")]
 pub struct IndexTemplate<'a> {
     pub domain: &'a str,
 }
 
-/// Rendert ein Template als HTML-Antwort.
+/// Renders a template as an HTML response.
 pub fn render(template: &impl Template) -> Response {
     match template.render() {
         Ok(html) => Html(html).into_response(),
         Err(err) => {
-            tracing::error!(%err, "Template-Fehler");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Interner Fehler").into_response()
+            tracing::error!(%err, "template error");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
         }
     }
 }

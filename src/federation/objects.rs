@@ -1,9 +1,9 @@
-//! Ausgehende Objekte: `Event` (FEP-8a8e plus Mobilizon-Felder), `Note`, `Place`.
+//! Outgoing objects: `Event` (FEP-8a8e plus Mobilizon fields), `Note`, `Place`.
 //!
-//! Eingehende Objekte werden tolerant geparst: `#[serde(default)]`, unbekannte
-//! Felder werden ignoriert (Spec §2.2).
+//! Incoming objects are parsed leniently: `#[serde(default)]`, unknown fields
+//! are ignored (spec §2.2).
 //!
-//! Spec: §5.4 Ausgehende Objekte
+//! Spec: §5.4 Outgoing objects
 
 use activitypub_federation::kinds::object::{EventType, NoteType, PlaceType};
 use axum::extract::Path;
@@ -14,10 +14,10 @@ use url::Url;
 use crate::error::{Error, Result};
 use crate::federation::FedData;
 
-/// Ort als AS2 `Place` [Spec], mit optionaler `PostalAddress` (schema.org,
-/// Mobilizon) [Konv].
+/// Location as AS2 `Place` [Spec], with optional `PostalAddress` (schema.org,
+/// Mobilizon) [Conv].
 ///
-/// Spec: §5.4 (Verein: `location`; Termin: `location` mit `address`)
+/// Spec: §5.4 (club: `location`; event: `location` with `address`)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Place {
@@ -32,7 +32,7 @@ pub struct Place {
     pub address: Option<PostalAddress>,
 }
 
-/// Postanschrift nach schema.org `PostalAddress` [Konv: Mobilizon].
+/// Postal address per schema.org `PostalAddress` [Conv: Mobilizon].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostalAddress {
@@ -52,13 +52,13 @@ fn postal_address_type() -> String {
     "PostalAddress".to_owned()
 }
 
-/// Termin als AS2 `Event` nach FEP-8a8e mit Mobilizon-Feldern.
+/// Event as AS2 `Event` per FEP-8a8e with Mobilizon fields.
 ///
-/// Im MVP gilt `joinMode: external` mit `externalParticipationUrl` auf die
-/// eigene Terminseite; keine Zusagen per Föderation (Spec §4, §0.3 Q-01).
-/// Keine Anhänge vom Typ `Image`.
+/// In the MVP, `joinMode: external` applies with `externalParticipationUrl`
+/// pointing to the own event page; no RSVPs via federation (spec §4, §0.3
+/// Q-01). No attachments of type `Image`.
 ///
-/// Spec: §5.4 Ausgehende Objekte – Termin
+/// Spec: §5.4 Outgoing objects – event
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
@@ -67,21 +67,21 @@ pub struct Event {
     pub id: Url,
     pub attributed_to: Url,
     pub name: String,
-    /// HTML; enthält Datum und Ort zusätzlich im Text, weil Mastodon nur Titel
-    /// und Link zeigt (Spec §5.4, AK-02).
+    /// HTML; also contains date and place in the text, because Mastodon shows
+    /// only title and link (spec §5.4, AC-02).
     pub content: String,
     pub start_time: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_time: Option<String>,
-    /// IANA-Zeitzone, z. B. `Europe/Berlin` [Konv: Mobilizon].
+    /// IANA time zone, e.g. `Europe/Berlin` [Conv: Mobilizon].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<Place>,
-    /// `external` im MVP [Konv: Mobilizon].
+    /// `external` in the MVP [Conv: Mobilizon].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_mode: Option<String>,
-    /// Link auf die eigene Terminseite [Konv: Mobilizon].
+    /// Link to the own event page [Conv: Mobilizon].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_participation_url: Option<Url>,
     pub to: Vec<Url>,
@@ -91,9 +91,9 @@ pub struct Event {
     pub updated: Option<String>,
 }
 
-/// Mitteilung als AS2 `Note` [Spec].
+/// Announcement as AS2 `Note` [Spec].
 ///
-/// Spec: §4 F-03 Mitteilungen, §5.3 `note`
+/// Spec: §4 F-03 Announcements, §5.3 `note`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
@@ -109,16 +109,16 @@ pub struct Note {
     pub published: String,
 }
 
-/// `GET /e/{uuid}` – Termin als HTML oder AS2-JSON.
+/// `GET /e/{uuid}` – event as HTML or AS2 JSON.
 ///
-/// Spec: §5.2 URL-Schema, §5.4 Termin
+/// Spec: §5.2 URL scheme, §5.4 Event
 pub async fn event(Path(_uuid): Path<String>, _data: FedData) -> Result<Response> {
     Err(Error::NotImplemented("§5.2 GET /e/{uuid}"))
 }
 
-/// `GET /n/{uuid}` – Mitteilung als HTML oder AS2-JSON.
+/// `GET /n/{uuid}` – announcement as HTML or AS2 JSON.
 ///
-/// Spec: §5.2 URL-Schema
+/// Spec: §5.2 URL scheme
 pub async fn note(Path(_uuid): Path<String>, _data: FedData) -> Result<Response> {
     Err(Error::NotImplemented("§5.2 GET /n/{uuid}"))
 }

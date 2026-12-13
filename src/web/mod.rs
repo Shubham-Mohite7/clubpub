@@ -1,6 +1,7 @@
-//! Weboberfläche: Routen, serverseitige Templates (askama), statische Dateien.
+//! Web interface: routes, server-side templates (askama), static files.
 //!
-//! Kein SPA; wenig JavaScript, nur für die Karte (Spec §2.2).
+//! No SPA; little JavaScript, only for the map (spec §2.2). User-facing text
+//! is German (ADR 0008).
 
 pub mod assets;
 pub mod routes;

@@ -1,5 +1,5 @@
-//! Tests für das Gerüst: Health-Endpoint, WebFinger-Stub, Startseite,
-//! statische Dateien und noch nicht gebaute Endpunkte.
+//! Scaffold tests: health endpoint, WebFinger stub, home page, static files
+//! and endpoints not built yet.
 
 mod common;
 
@@ -7,24 +7,24 @@ use axum::http::StatusCode;
 
 /// Spec: §5.2 `GET /healthz`
 #[tokio::test]
-async fn healthz_antwortet_ok() {
+async fn healthz_returns_ok() {
     let app = common::app().await;
     let response = app.get("/healthz").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(common::body_string(response).await, "ok");
 }
 
-/// Spec: §5.2 WebFinger [Konv] – fehlender Parameter (RFC 7033 §4.2)
+/// Spec: §5.2 WebFinger [Conv] – missing parameter (RFC 7033 §4.2)
 #[tokio::test]
-async fn webfinger_ohne_resource_ergibt_400() {
+async fn webfinger_without_resource_returns_400() {
     let app = common::app().await;
     let response = app.get("/.well-known/webfinger").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-/// Spec: §5.2 WebFinger [Konv] – kein `acct:`-URI
+/// Spec: §5.2 WebFinger [Conv] – not an `acct:` URI
 #[tokio::test]
-async fn webfinger_mit_ungueltiger_resource_ergibt_400() {
+async fn webfinger_with_invalid_resource_returns_400() {
     let app = common::app().await;
     let response = app
         .get("/.well-known/webfinger?resource=https://vereine.example/v/x")
@@ -32,29 +32,29 @@ async fn webfinger_mit_ungueltiger_resource_ergibt_400() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-/// Spec: §5.2 WebFinger [Konv] – fremde Domain
+/// Spec: §5.2 WebFinger [Conv] – foreign domain
 #[tokio::test]
-async fn webfinger_fuer_fremde_domain_ergibt_404() {
+async fn webfinger_for_foreign_domain_returns_404() {
     let app = common::app().await;
     let response = app
-        .get("/.well-known/webfinger?resource=acct:tv-musterdorf@andere.example")
+        .get("/.well-known/webfinger?resource=acct:tv-musterdorf@other.example")
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-/// Spec: §5.2 WebFinger [Konv] – unbekannter Verein
+/// Spec: §5.2 WebFinger [Conv] – unknown club
 #[tokio::test]
-async fn webfinger_fuer_unbekannten_verein_ergibt_404() {
+async fn webfinger_for_unknown_club_returns_404() {
     let app = common::app().await;
     let response = app
-        .get("/.well-known/webfinger?resource=acct:gibtsnicht@vereine.example")
+        .get("/.well-known/webfinger?resource=acct:doesnotexist@vereine.example")
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// Spec: §5.2 `GET /`
 #[tokio::test]
-async fn startseite_enthaelt_karte() {
+async fn home_page_contains_map() {
     let app = common::app().await;
     let response = app.get("/").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -65,28 +65,28 @@ async fn startseite_enthaelt_karte() {
 
 /// Spec: §5.2 `/static/…`, ADR 0006
 #[tokio::test]
-async fn statische_dateien_werden_ausgeliefert() {
+async fn static_files_are_served() {
     let app = common::app().await;
     let response = app.get("/static/css/style.css").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "text/css");
 
-    let response = app.get("/static/gibtsnicht.js").await;
+    let response = app.get("/static/doesnotexist.js").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-/// Spec: §5.2 `/tiles/saarland.pmtiles` – ohne Kachel-Datei 404 (ADR 0006)
+/// Spec: §5.2 `/tiles/saarland.pmtiles` – 404 without a tile file (ADR 0006)
 #[tokio::test]
-async fn fehlende_kachel_datei_ergibt_404() {
+async fn missing_tile_file_returns_404() {
     let app = common::app().await;
     let response = app.get("/tiles/saarland.pmtiles").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-/// Noch nicht gebaute Endpunkte aus Spec §5.2 antworten mit 501 statt 404,
-/// damit sichtbar bleibt, dass sie vorgesehen sind.
+/// Endpoints from spec §5.2 that are not built yet answer 501 instead of 404,
+/// so it stays visible that they are planned.
 #[tokio::test]
-async fn stubs_antworten_mit_501() {
+async fn stubs_return_501() {
     let app = common::app().await;
     for uri in [
         "/v/tv-musterdorf",

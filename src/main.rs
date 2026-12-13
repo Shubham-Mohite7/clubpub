@@ -1,7 +1,7 @@
-//! Einstiegspunkt der ClubPub-Binary.
+//! Entry point of the ClubPub binary.
 //!
-//! Aufruf: `clubpub [pfad/zur/config.toml]` (Standard: `config.toml`).
-//! Spec: §5.7 Betrieb
+//! Usage: `clubpub [path/to/config.toml]` (default: `config.toml`).
+//! Spec: §5.7 Operations
 
 use anyhow::Context;
 use clubpub::{delivery, Config};
@@ -18,18 +18,18 @@ async fn main() -> anyhow::Result<()> {
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "config.toml".to_owned());
-    let config = Config::load(&path).with_context(|| format!("Konfiguration {path}"))?;
+    let config = Config::load(&path).with_context(|| format!("configuration {path}"))?;
     let listen = config.listen;
 
     let app = clubpub::build(config).await?;
 
-    // Spec: §5.6 Zustellung – eigene, persistente Queue (ADR 0004).
+    // Spec: §5.6 Delivery – own, persistent queue (ADR 0004).
     let worker = tokio::spawn(delivery::worker::run(app.federation.clone()));
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
-        .with_context(|| format!("Bind auf {listen}"))?;
-    tracing::info!(%listen, "ClubPub gestartet");
+        .with_context(|| format!("bind to {listen}"))?;
+    tracing::info!(%listen, "ClubPub started");
     axum::serve(listener, app.router)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
@@ -40,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn shutdown_signal() {
     if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::error!(%err, "Signal-Handler konnte nicht installiert werden");
+        tracing::error!(%err, "failed to install signal handler");
     }
-    tracing::info!("Fahre herunter");
+    tracing::info!("shutting down");
 }

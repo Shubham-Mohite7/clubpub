@@ -1,16 +1,16 @@
-//! Akzeptanzkriterien aus Spec §5.8 – je Kriterium ein Test.
+//! Acceptance criteria from spec §5.8 – one test per criterion.
 //!
-//! Alle Tests sind `#[ignore]`, bis das Feature gebaut ist (CLAUDE.md:
-//! erst Spec, dann Test, dann Code). Offene Kriterien anzeigen mit:
+//! All tests are `#[ignore]` until the feature is built (CLAUDE.md: spec
+//! first, then test, then code). Show open criteria with:
 //!
 //! ```text
 //! cargo test --test acceptance -- --ignored
 //! ```
 //!
-//! Wo ein Kriterium einen fremden Server (Mastodon, Mobilizon) voraussetzt,
-//! wird dieser im Test durch einen lokalen Fake-Server ersetzt, der Inbox-
-//! Anfragen entgegennimmt bzw. signierte Activities schickt. Diese Teile sind
-//! mit `todo!` markiert und werden zusammen mit dem Feature geschrieben.
+//! Where a criterion requires a foreign server (Mastodon, Mobilizon), the test
+//! replaces it with a local fake server that accepts inbox requests or sends
+//! signed activities. Those parts are marked `todo!` and are written together
+//! with the feature.
 
 mod common;
 
@@ -19,18 +19,18 @@ use axum::http::{header, Request, StatusCode};
 
 const ACTIVITY_JSON: &str = "application/activity+json";
 
-/// AK-01: Ein Mastodon-Konto findet `@tv-musterdorf@vereine.example` per Suche
-/// und kann folgen.
+/// AC-01: A Mastodon account finds `@tv-musterdorf@vereine.example` via search
+/// and can follow it.
 ///
-/// Spec: §5.8 AK-01, §5.2 (WebFinger [Konv], `/v/{slug}`), §5.4, §5.5 Follow
+/// Spec: §5.8 AC-01, §5.2 (WebFinger [Conv], `/v/{slug}`), §5.4, §5.5 Follow
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-01 – Feature F-01 noch nicht gebaut"]
-async fn ak01_mastodon_findet_verein_per_suche_und_kann_folgen() {
+#[ignore = "spec §5.8 AC-01 – feature F-01 not built yet"]
+async fn ac01_mastodon_finds_club_via_search_and_can_follow() {
     let app = common::app().await;
-    app.insert_verein("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
         .await;
 
-    // Suche: WebFinger löst acct:tv-musterdorf@vereine.example auf [Konv].
+    // Search: WebFinger resolves acct:tv-musterdorf@vereine.example [Conv].
     let response = app
         .get("/.well-known/webfinger?resource=acct:tv-musterdorf@vereine.example")
         .await;
@@ -42,11 +42,11 @@ async fn ak01_mastodon_findet_verein_per_suche_und_kann_folgen() {
         .unwrap()
         .iter()
         .find(|l| l["rel"] == "self")
-        .expect("self-Link");
+        .expect("self link");
     assert_eq!(self_link["type"], ACTIVITY_JSON);
     assert_eq!(self_link["href"], "https://vereine.example/v/tv-musterdorf");
 
-    // Actor abrufen: Group nach Spec §5.4 [Spec].
+    // Fetch the actor: Group per spec §5.4 [Spec].
     let response = app
         .request(
             Request::get("/v/tv-musterdorf")
@@ -65,32 +65,31 @@ async fn ak01_mastodon_findet_verein_per_suche_und_kann_folgen() {
     );
     assert!(group["publicKey"]["publicKeyPem"].is_string());
 
-    // Folgen: signiertes Follow eines Fake-Mastodon-Kontos → 202, danach
-    // Accept{Follow} in dessen Inbox, Follower gespeichert.
-    todo!("Fake-Mastodon-Server: signiertes Follow senden, Accept empfangen (§5.5)");
+    // Follow: signed Follow from a fake Mastodon account → 202, then
+    // Accept{Follow} in its inbox, follower stored.
+    todo!("fake Mastodon server: send signed Follow, receive Accept (§5.5)");
 }
 
-/// AK-02: Ein neuer Termin erscheint innerhalb von einer Minute in der
-/// Mastodon-Timeline des Followers, mit Datum und Ort im Text.
+/// AC-02: A new event appears in the follower's Mastodon timeline within one
+/// minute, with date and place in the text.
 ///
-/// Spec: §5.8 AK-02, §5.4 Termin, §5.6 Zustellung
+/// Spec: §5.8 AC-02, §5.4 Event, §5.6 Delivery
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-02 – Features F-02 und Zustellung noch nicht gebaut"]
-async fn ak02_neuer_termin_erscheint_binnen_einer_minute_mit_datum_und_ort() {
+#[ignore = "spec §5.8 AC-02 – feature F-02 and delivery not built yet"]
+async fn ac02_new_event_appears_within_one_minute_with_date_and_place() {
     todo!(
-        "Fake-Mastodon-Inbox als Follower eintragen, Termin anlegen, \
-         Create{{Event}} binnen 60 s empfangen; content enthält Datum und Ort, \
+        "register a fake Mastodon inbox as follower, create an event, receive \
+         Create{{Event}} within 60 s; content contains date and place, \
          to: Public, cc: followers (§5.4, §5.6)"
     );
 }
 
-/// AK-03: Eine Mobilizon-Instanz folgt dem Relay und listet den Termin
-/// öffentlich.
+/// AC-03: A Mobilizon instance follows the relay and lists the event publicly.
 ///
-/// Spec: §5.8 AK-03, §5.2 `/relay`, §5.5 Follow an Relay [Konv]
+/// Spec: §5.8 AC-03, §5.2 `/relay`, §5.5 Follow to relay [Conv]
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-03 – Feature F-09 noch nicht gebaut"]
-async fn ak03_mobilizon_instanz_folgt_relay_und_listet_termin() {
+#[ignore = "spec §5.8 AC-03 – feature F-09 not built yet"]
+async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
     let app = common::app().await;
     let response = app
         .request(
@@ -105,26 +104,26 @@ async fn ak03_mobilizon_instanz_folgt_relay_und_listet_termin() {
     assert_eq!(relay["type"], "Application");
 
     todo!(
-        "Fake-Mobilizon-Instanz: signiertes Follow an /relay/inbox, Accept \
-         empfangen, danach Announce{{Event}} bei neuem öffentlichen Termin (§5.5)"
+        "fake Mobilizon instance: signed Follow to /relay/inbox, receive \
+         Accept, then Announce{{Event}} for a new public event (§5.5)"
     );
 }
 
-/// AK-04: Ein Mobilizon-Nutzer folgt einem Verein und sieht dessen Termine.
+/// AC-04: A Mobilizon user follows a club and sees its events.
 ///
-/// Spec: §5.8 AK-04, §5.4 Termin (FEP-8a8e, Mobilizon-Felder), §5.5 Follow
+/// Spec: §5.8 AC-04, §5.4 Event (FEP-8a8e, Mobilizon fields), §5.5 Follow
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-04 – Features F-01 und F-02 noch nicht gebaut"]
-async fn ak04_mobilizon_nutzer_folgt_verein_und_sieht_termine() {
+#[ignore = "spec §5.8 AC-04 – features F-01 and F-02 not built yet"]
+async fn ac04_mobilizon_user_follows_club_and_sees_events() {
     let app = common::app().await;
     let id = app
-        .insert_verein("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
         .await;
     let uuid = "6f1d2c3e-0000-4000-8000-000000000001";
-    app.insert_termin(id, uuid, "Kinderturnen", "2027-01-15T16:00:00Z")
+    app.insert_event(id, uuid, "Kinderturnen", "2027-01-15T16:00:00Z")
         .await;
 
-    // Termin als Event mit Mobilizon-Feldern abrufbar.
+    // Event retrievable as Event with Mobilizon fields.
     let response = app
         .request(
             Request::get(format!("/e/{uuid}"))
@@ -140,52 +139,52 @@ async fn ak04_mobilizon_nutzer_folgt_verein_und_sieht_termine() {
     assert_eq!(event["location"]["type"], "Place");
     assert!(
         event.get("attachment").is_none(),
-        "keine Image-Anhänge (§5.4)"
+        "no Image attachments (§5.4)"
     );
 
-    todo!("Fake-Mobilizon-Nutzer: Follow, dann Create{{Event}} in dessen Inbox (§5.5, §5.6)");
+    todo!("fake Mobilizon user: Follow, then Create{{Event}} in its inbox (§5.5, §5.6)");
 }
 
-/// AK-05: Eine Antwort aus Mastodon landet im Posteingang des Vereins.
+/// AC-05: A reply from Mastodon lands in the club's inbox.
 ///
-/// Spec: §5.8 AK-05, §5.5 Create{Note}, §5.3 `inbox_item`
+/// Spec: §5.8 AC-05, §5.5 Create{Note}, §5.3 `inbox_item`
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-05 – Feature F-06 noch nicht gebaut"]
-async fn ak05_antwort_aus_mastodon_landet_im_posteingang() {
+#[ignore = "spec §5.8 AC-05 – feature F-06 not built yet"]
+async fn ac05_reply_from_mastodon_lands_in_club_inbox() {
     todo!(
-        "Signiertes Create{{Note}} mit inReplyTo auf einen eigenen Termin an \
-         /inbox senden → 202; danach Eintrag in inbox_item (§5.5)"
+        "send a signed Create{{Note}} with inReplyTo to an own event to /inbox \
+         → 202; afterwards an entry in inbox_item (§5.5)"
     );
 }
 
-/// AK-06: Ändern und Löschen eines Termins kommt bei Mastodon und Mobilizon an.
+/// AC-06: Updating and deleting an event reaches Mastodon and Mobilizon.
 ///
-/// Spec: §5.8 AK-06, §5.6 Zustellung (Update{Event}, Delete mit Tombstone)
+/// Spec: §5.8 AC-06, §5.6 Delivery (Update{Event}, Delete with Tombstone)
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-06 – Feature F-02 und Zustellung noch nicht gebaut"]
-async fn ak06_aendern_und_loeschen_eines_termins_wird_zugestellt() {
+#[ignore = "spec §5.8 AC-06 – feature F-02 and delivery not built yet"]
+async fn ac06_updating_and_deleting_an_event_is_delivered() {
     todo!(
-        "Fake-Inboxen (Mastodon, Mobilizon) als Follower; Termin ändern → \
-         Update{{Event}}, löschen → Delete mit Tombstone (§5.6)"
+        "fake inboxes (Mastodon, Mobilizon) as followers; update event → \
+         Update{{Event}}, delete → Delete with Tombstone (§5.6)"
     );
 }
 
-/// AK-07: Die Karte zeigt alle aktiven Vereine und kommenden Termine,
-/// filterbar nach Kategorie und Datum.
+/// AC-07: The map shows all active clubs and upcoming events, filterable by
+/// category and date.
 ///
-/// Spec: §5.8 AK-07, §5.2 `/karte.geojson`, §4 F-04
+/// Spec: §5.8 AC-07, §5.2 `/karte.geojson`, §4 F-04
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-07 – Feature F-04 noch nicht gebaut"]
-async fn ak07_karte_zeigt_aktive_vereine_und_kommende_termine_filterbar() {
+#[ignore = "spec §5.8 AC-07 – feature F-04 not built yet"]
+async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     let app = common::app().await;
-    let aktiv = app
-        .insert_verein("tv-musterdorf", "TV Musterdorf", "active")
+    let active = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
-    app.insert_verein("wartet", "Noch nicht freigeschaltet", "pending")
+    app.insert_club("waiting", "Not yet approved", "pending")
         .await;
-    app.insert_termin(aktiv, "uuid-zukunft", "Kommend", "2099-01-01T10:00:00Z")
+    app.insert_event(active, "uuid-future", "Upcoming", "2099-01-01T10:00:00Z")
         .await;
-    app.insert_termin(aktiv, "uuid-vergangen", "Vorbei", "2000-01-01T10:00:00Z")
+    app.insert_event(active, "uuid-past", "Past", "2000-01-01T10:00:00Z")
         .await;
 
     let response = app.get("/karte.geojson").await;
@@ -194,24 +193,24 @@ async fn ak07_karte_zeigt_aktive_vereine_und_kommende_termine_filterbar() {
     assert_eq!(geojson["type"], "FeatureCollection");
     let text = geojson.to_string();
     assert!(text.contains("TV Musterdorf"));
-    assert!(text.contains("Kommend"));
-    assert!(!text.contains("Noch nicht freigeschaltet"));
-    assert!(!text.contains("Vorbei"));
+    assert!(text.contains("Upcoming"));
+    assert!(!text.contains("Not yet approved"));
+    assert!(!text.contains("Past"));
 
-    todo!("Filter nach Kategorie und Datum – Parameter erst in Spec §5.2 festlegen (§0.3 Q-04)");
+    todo!("filters by category and date – define the parameters in spec §5.2 first (§0.3 Q-04)");
 }
 
-/// AK-08: Der iCal-Feed lässt sich in einen Kalender einbinden.
+/// AC-08: The iCal feed can be subscribed to in a calendar.
 ///
-/// Spec: §5.8 AK-08, §5.2 Feeds, §4 F-05
+/// Spec: §5.8 AC-08, §5.2 Feeds, §4 F-05
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-08 – Feature F-05 noch nicht gebaut"]
-async fn ak08_ical_feed_laesst_sich_einbinden() {
+#[ignore = "spec §5.8 AC-08 – feature F-05 not built yet"]
+async fn ac08_ical_feed_can_be_subscribed() {
     let app = common::app().await;
     let id = app
-        .insert_verein("tv-musterdorf", "TV Musterdorf", "active")
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
-    app.insert_termin(id, "uuid-1", "Kinderturnen", "2099-01-15T16:00:00Z")
+    app.insert_event(id, "uuid-1", "Kinderturnen", "2099-01-15T16:00:00Z")
         .await;
 
     for uri in ["/termine.ics", "/v/tv-musterdorf.ics"] {
@@ -222,7 +221,7 @@ async fn ak08_ical_feed_laesst_sich_einbinden() {
             .unwrap()
             .starts_with("text/calendar"));
         let ics = common::body_string(response).await;
-        // RFC 5545: CRLF-Zeilenenden, Pflichtfelder
+        // RFC 5545: CRLF line endings, required properties
         assert!(ics.starts_with("BEGIN:VCALENDAR\r\n"), "{uri}");
         assert!(ics.contains("VERSION:2.0\r\n"));
         assert!(ics.contains("PRODID:"));
@@ -234,15 +233,15 @@ async fn ak08_ical_feed_laesst_sich_einbinden() {
     }
 }
 
-/// AK-09: Unsignierte oder falsch signierte Anfragen an die Inbox werden mit
-/// 401 abgelehnt.
+/// AC-09: Unsigned or incorrectly signed requests to the inbox are rejected
+/// with 401.
 ///
-/// Spec: §5.8 AK-09, §5.5 Eingang (HTTP Signatures, draft-cavage [Konv])
+/// Spec: §5.8 AC-09, §5.5 Receipt (HTTP Signatures, draft-cavage [Conv])
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-09 – Inbox (F-01) noch nicht gebaut"]
-async fn ak09_unsignierte_oder_falsch_signierte_inbox_anfragen_ergeben_401() {
+#[ignore = "spec §5.8 AC-09 – inbox (F-01) not built yet"]
+async fn ac09_unsigned_or_badly_signed_inbox_requests_return_401() {
     let app = common::app().await;
-    app.insert_verein("tv-musterdorf", "TV Musterdorf", "active")
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
     let follow = serde_json::json!({
         "@context": "https://www.w3.org/ns/activitystreams",
@@ -253,7 +252,7 @@ async fn ak09_unsignierte_oder_falsch_signierte_inbox_anfragen_ergeben_401() {
     })
     .to_string();
 
-    // Unsigniert, an Vereins-Inbox und Shared Inbox
+    // Unsigned, to club inbox, shared inbox and relay inbox
     for uri in ["/v/tv-musterdorf/inbox", "/inbox", "/relay/inbox"] {
         let response = app
             .request(
@@ -266,7 +265,7 @@ async fn ak09_unsignierte_oder_falsch_signierte_inbox_anfragen_ergeben_401() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
 
-    // Falsch signiert: Signature-Header mit ungültiger Signatur
+    // Badly signed: Signature header with an invalid signature
     let response = app
         .request(
             Request::post("/inbox")
@@ -283,20 +282,20 @@ async fn ak09_unsignierte_oder_falsch_signierte_inbox_anfragen_ergeben_401() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-/// AK-10: Installation auf einem frischen Server mit Binary,
-/// Konfigurationsdatei und Caddy in unter 15 Minuten.
+/// AC-10: Installation on a fresh server with binary, configuration file and
+/// Caddy in under 15 minutes.
 ///
-/// Wird manuell geprüft (Installationsanleitung im README, Stoppuhr). Der Test
-/// hält das Kriterium sichtbar und prüft die automatisierbaren Voraussetzungen.
+/// Checked manually (installation guide in the README, stopwatch). The test
+/// keeps the criterion visible and checks the automatable prerequisites.
 ///
-/// Spec: §5.8 AK-10, §5.7 Betrieb
+/// Spec: §5.8 AC-10, §5.7 Operations
 #[tokio::test]
-#[ignore = "Spec §5.8 AK-10 – manuelle Prüfung; Installationsanleitung fehlt noch"]
-async fn ak10_installation_in_unter_15_minuten() {
+#[ignore = "spec §5.8 AC-10 – manual check; installation guide missing"]
+async fn ac10_installation_in_under_15_minutes() {
     let readme = include_str!("../README.md");
     assert!(
         readme.contains("Caddyfile"),
-        "README enthält eine Installationsanleitung mit Caddy"
+        "README contains an installation guide with Caddy"
     );
-    todo!("Manuelle Abnahme auf frischem Server protokollieren (docs/)");
+    todo!("record the manual acceptance run on a fresh server (docs/)");
 }

@@ -1,6 +1,6 @@
-//! Lokale Actors: Verein als `Group` und Relay-Actor.
+//! Local actors: club as `Group` and the relay actor.
 //!
-//! Spec: §5.2 URL-Schema, §5.4 Ausgehende Objekte
+//! Spec: §5.2 URL scheme, §5.4 Outgoing objects
 
 use crate::error::{Error, Result};
 use crate::federation::FedData;
@@ -11,12 +11,12 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-/// AS2-Darstellung eines Vereins als `Group` [Spec].
+/// AS2 representation of a club as `Group` [Spec].
 ///
-/// Felder nach dem Beispiel in Spec §5.4. `publicKey` ist für HTTP Signatures
-/// nötig [Konv].
+/// Fields follow the example in spec §5.4. `publicKey` is required for HTTP
+/// Signatures [Conv].
 ///
-/// Spec: §5.4 Ausgehende Objekte – Verein
+/// Spec: §5.4 Outgoing objects – club
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
@@ -36,17 +36,17 @@ pub struct Group {
     pub public_key: PublicKey,
 }
 
-/// `endpoints` eines Actors [Spec 4.1].
+/// `endpoints` of an actor [Spec 4.1].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Endpoints {
-    /// Shared Inbox [Spec 7.1.3].
+    /// Shared inbox [Spec 7.1.3].
     pub shared_inbox: Url,
 }
 
-/// AS2-Darstellung des Relay-Actors für Mobilizon-Instanzen [Konv].
+/// AS2 representation of the relay actor for Mobilizon instances [Conv].
 ///
-/// Spec: §5.2 (`/relay`), §5.5 Follow an Relay
+/// Spec: §5.2 (`/relay`), §5.5 Follow to relay
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Relay {
@@ -61,24 +61,24 @@ pub struct Relay {
     pub public_key: PublicKey,
 }
 
-/// `GET /v/{slug}` – Verein als HTML oder AS2-JSON per Content Negotiation.
-/// Leitet `GET /v/{slug}.ics` und `GET /v/{slug}.rss` an die Feeds weiter,
-/// weil axum 0.7 keine Segment-Suffixe im Routenmuster kennt.
+/// `GET /v/{slug}` – club as HTML or AS2 JSON via content negotiation.
+/// Also dispatches `GET /v/{slug}.ics` and `GET /v/{slug}.rss` to the feeds,
+/// because axum 0.7 route patterns cannot match segment suffixes.
 ///
-/// Spec: §5.2 URL-Schema, §5.4 Ausgehende Objekte – Verein
-pub async fn verein(Path(slug): Path<String>, data: FedData) -> Result<Response> {
+/// Spec: §5.2 URL scheme, §5.4 Outgoing objects – club
+pub async fn club(Path(slug): Path<String>, data: FedData) -> Result<Response> {
     if let Some(slug) = slug.strip_suffix(".ics") {
-        return crate::web::routes::verein_ical(slug, &data).await;
+        return crate::web::routes::club_ical(slug, &data).await;
     }
     if let Some(slug) = slug.strip_suffix(".rss") {
-        return crate::web::routes::verein_rss(slug, &data).await;
+        return crate::web::routes::club_rss(slug, &data).await;
     }
     Err(Error::NotImplemented("§5.2 GET /v/{slug}"))
 }
 
-/// `GET /relay` – Relay-Actor als AS2-JSON [Konv].
+/// `GET /relay` – relay actor as AS2 JSON [Conv].
 ///
-/// Spec: §5.2 URL-Schema, §5.5 Follow an Relay
+/// Spec: §5.2 URL scheme, §5.5 Follow to relay
 pub async fn relay(_data: FedData) -> Result<Response> {
     Err(Error::NotImplemented("§5.2 GET /relay"))
 }

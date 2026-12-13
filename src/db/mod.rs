@@ -1,6 +1,6 @@
-//! Datenbankzugriff: SQLite über sqlx, Migrationen eingebettet.
+//! Database access: SQLite via sqlx, migrations embedded.
 //!
-//! Spec: §5.3 Datenmodell, ADR 0005
+//! Spec: §5.3 Data model, ADR 0005
 
 pub mod models;
 
@@ -9,9 +9,9 @@ use sqlx::SqlitePool;
 use std::path::Path;
 use std::time::Duration;
 
-/// Öffnet (und erzeugt bei Bedarf) die SQLite-Datenbank im WAL-Modus.
+/// Opens (and creates if needed) the SQLite database in WAL mode.
 ///
-/// Spec: §2.2 (SQLite im WAL-Modus), §5.7 (eine SQLite-Datei)
+/// Spec: §2.2 (SQLite in WAL mode), §5.7 (one SQLite file)
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
@@ -31,16 +31,16 @@ pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
         .await
 }
 
-/// Führt alle Migrationen aus `migrations/` aus (in die Binary eingebettet).
+/// Runs all migrations from `migrations/` (embedded into the binary).
 ///
-/// Spec: §5.3 Datenmodell
+/// Spec: §5.3 Data model
 pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
     sqlx::migrate!("./migrations").run(pool).await
 }
 
-/// Prüft, ob die Datenbank antwortet (für `GET /healthz`).
+/// Checks that the database responds (for `GET /healthz`).
 ///
-/// Spec: §5.2 URL-Schema (`/healthz`)
+/// Spec: §5.2 URL scheme (`/healthz`)
 pub async fn ping(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT 1").execute(pool).await.map(|_| ())
 }
@@ -50,7 +50,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn migrationen_legen_erstes_schema_an() {
+    async fn migrations_create_first_schema() {
         let dir = tempfile::tempdir().unwrap();
         let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
         migrate(&pool).await.unwrap();

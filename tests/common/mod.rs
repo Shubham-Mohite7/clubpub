@@ -1,4 +1,4 @@
-//! Gemeinsame Hilfsfunktionen für Integrationstests.
+//! Shared helpers for integration tests.
 #![allow(dead_code)]
 
 use axum::body::Body;
@@ -11,7 +11,7 @@ use tower::ServiceExt;
 
 pub const DOMAIN: &str = "vereine.example";
 
-/// Testinstanz mit eigener SQLite-Datei in einem temporären Verzeichnis.
+/// Test instance with its own SQLite file in a temporary directory.
 pub struct TestApp {
     pub router: Router,
     pub state: AppState,
@@ -28,7 +28,7 @@ pub async fn app() -> TestApp {
         debug: false,
         smtp: None,
     };
-    let app = clubpub::build(config).await.expect("App bauen");
+    let app = clubpub::build(config).await.expect("build app");
     let state = app.federation.to_request_data().app_data().clone();
     TestApp {
         router: app.router,
@@ -39,7 +39,7 @@ pub async fn app() -> TestApp {
 
 impl TestApp {
     pub async fn request(&self, request: Request<Body>) -> Response<Body> {
-        self.router.clone().oneshot(request).await.expect("Anfrage")
+        self.router.clone().oneshot(request).await.expect("request")
     }
 
     pub async fn get(&self, uri: &str) -> Response<Body> {
@@ -47,8 +47,8 @@ impl TestApp {
             .await
     }
 
-    /// Legt einen Verein direkt in der Datenbank an (Schlüssel sind Platzhalter).
-    pub async fn insert_verein(&self, slug: &str, name: &str, status: &str) -> i64 {
+    /// Inserts a club directly into the database (keys are placeholders).
+    pub async fn insert_club(&self, slug: &str, name: &str, status: &str) -> i64 {
         let ap_id = format!("https://{DOMAIN}/v/{slug}");
         sqlx::query_scalar(
             "INSERT INTO actor (kind, slug, ap_id, name, status, lat, lon, category, private_key_pem, public_key_pem)
@@ -60,11 +60,11 @@ impl TestApp {
         .bind(status)
         .fetch_one(&self.state.db)
         .await
-        .expect("Verein anlegen")
+        .expect("insert club")
     }
 
-    /// Legt einen Termin direkt in der Datenbank an.
-    pub async fn insert_termin(&self, actor_id: i64, uuid: &str, name: &str, start: &str) {
+    /// Inserts an event directly into the database.
+    pub async fn insert_event(&self, actor_id: i64, uuid: &str, name: &str, start: &str) {
         sqlx::query(
             "INSERT INTO event (uuid, actor_id, name, start_time, location_name, locality, lat, lon)
              VALUES (?, ?, ?, ?, 'Turnhalle Musterdorf', 'Musterdorf', 49.23, 7.0)",
@@ -75,7 +75,7 @@ impl TestApp {
         .bind(start)
         .execute(&self.state.db)
         .await
-        .expect("Termin anlegen");
+        .expect("insert event");
     }
 }
 

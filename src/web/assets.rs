@@ -1,6 +1,6 @@
-//! Eingebettete statische Dateien und die externe Kachel-Datei.
+//! Embedded static files and the external tile file.
 //!
-//! Spec: §2.2 (Karte, Auslieferung), §5.2 (`/static`, `/tiles`), ADR 0006
+//! Spec: §2.2 (map, delivery format), §5.2 (`/static`, `/tiles`), ADR 0006
 
 use crate::error::{Error, Result};
 use crate::federation::FedData;
@@ -12,15 +12,15 @@ use rust_embed::RustEmbed;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-/// Inhalt von `static/`, zur Kompilierzeit eingebettet.
+/// Contents of `static/`, embedded at compile time.
 #[derive(RustEmbed)]
 #[folder = "static/"]
 #[exclude = "tiles/*"]
 pub struct Static;
 
-/// `GET /static/{pfad}` – eingebettete Datei ausliefern.
+/// `GET /static/{path}` – serve an embedded file.
 ///
-/// Spec: §5.2 URL-Schema (`/static/…`)
+/// Spec: §5.2 URL scheme (`/static/…`)
 pub async fn static_file(Path(path): Path<String>) -> Result<Response> {
     let file = Static::get(&path).ok_or(Error::NotFound)?;
     let mime = mime_guess::from_path(&path).first_or_octet_stream();
@@ -34,10 +34,10 @@ pub async fn static_file(Path(path): Path<String>) -> Result<Response> {
         .into_response())
 }
 
-/// `GET /tiles/saarland.pmtiles` – Kachel-Datei aus dem Datenverzeichnis mit
-/// HTTP-Range-Unterstützung (PMTiles liest per Range-Anfragen).
+/// `GET /tiles/saarland.pmtiles` – tile file from the data directory with
+/// HTTP range support (PMTiles reads via range requests).
 ///
-/// Spec: §5.2 URL-Schema (`/tiles/saarland.pmtiles`), ADR 0006
+/// Spec: §5.2 URL scheme (`/tiles/saarland.pmtiles`), ADR 0006
 pub async fn tiles(data: FedData, request: Request<Body>) -> Result<Response> {
     let path = data.config.tiles_path();
     if !path.is_file() {

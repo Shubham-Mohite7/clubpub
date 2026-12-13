@@ -1,11 +1,11 @@
-//! Zeilentypen der Tabellen aus der ersten Migration.
+//! Row types of the tables from the first migration.
 //!
-//! Spec: §5.3 Datenmodell
+//! Spec: §5.3 Data model
 
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
-/// Instanz-Metadaten (genau eine Zeile).
+/// Instance metadata (exactly one row).
 ///
 /// Spec: §5.3 `instance`
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -17,9 +17,9 @@ pub struct Instance {
     pub created_at: String,
 }
 
-/// Lokaler Actor: Verein (`group`) oder Relay (`relay`).
+/// Local actor: club (`group`) or relay (`relay`).
 ///
-/// Spec: §5.3 `actor`, §5.4 Ausgehende Objekte
+/// Spec: §5.3 `actor`, §5.4 Outgoing objects
 #[derive(Debug, Clone, FromRow)]
 pub struct Actor {
     pub id: i64,
@@ -44,9 +44,9 @@ pub struct Actor {
     pub updated_at: String,
 }
 
-/// Termin.
+/// Event.
 ///
-/// Spec: §5.3 `event`, §5.4 Termin
+/// Spec: §5.3 `event`, §5.4 Event
 #[derive(Debug, Clone, FromRow)]
 pub struct Event {
     pub uuid: String,
@@ -69,7 +69,7 @@ pub struct Event {
     pub deleted: Option<String>,
 }
 
-/// Follower eines lokalen Actors.
+/// Follower of a local actor.
 ///
 /// Spec: §5.3 `follower`, §5.5 Follow
 #[derive(Debug, Clone, FromRow)]
@@ -81,9 +81,9 @@ pub struct Follower {
     pub created_at: String,
 }
 
-/// Auftrag in der persistenten Zustell-Queue.
+/// Job in the persistent delivery queue.
 ///
-/// Spec: §5.3 `delivery_job`, §5.6 Zustellung, ADR 0004
+/// Spec: §5.3 `delivery_job`, §5.6 Delivery, ADR 0004
 #[derive(Debug, Clone, FromRow)]
 pub struct DeliveryJob {
     pub id: i64,

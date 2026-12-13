@@ -1,7 +1,7 @@
--- ClubPub – erstes Schema (Spec §5.3, ADR 0005)
--- Zeitstempel als RFC-3339-Text in UTC.
+-- ClubPub – first schema (spec §5.3, ADR 0005)
+-- Timestamps as RFC 3339 text in UTC.
 
--- Instanz-Metadaten, genau eine Zeile.
+-- Instance metadata, exactly one row.
 CREATE TABLE instance (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
     domain      TEXT    NOT NULL,
@@ -10,12 +10,12 @@ CREATE TABLE instance (
     created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
--- Lokale Actors: Vereine (Group) und der Relay-Actor (Spec §5.2, §5.4).
+-- Local actors: clubs (Group) and the relay actor (spec §5.2, §5.4).
 CREATE TABLE actor (
     id              INTEGER PRIMARY KEY,
     kind            TEXT    NOT NULL CHECK (kind IN ('group', 'relay')),
-    slug            TEXT    NOT NULL UNIQUE,   -- unveränderlich
-    ap_id           TEXT    NOT NULL UNIQUE,   -- https://domain/v/{slug} bzw. /relay
+    slug            TEXT    NOT NULL UNIQUE,   -- immutable
+    ap_id           TEXT    NOT NULL UNIQUE,   -- https://domain/v/{slug} or /relay
     name            TEXT    NOT NULL,
     summary         TEXT    NOT NULL DEFAULT '',
     category        TEXT,
@@ -37,7 +37,7 @@ CREATE TABLE actor (
 
 CREATE INDEX actor_status_idx ON actor (kind, status);
 
--- Termine (Event nach FEP-8a8e, Spec §5.4).
+-- Events (Event per FEP-8a8e, spec §5.4).
 CREATE TABLE event (
     uuid          TEXT    PRIMARY KEY,
     actor_id      INTEGER NOT NULL REFERENCES actor (id) ON DELETE CASCADE,
@@ -57,14 +57,14 @@ CREATE TABLE event (
     lon           REAL,
     published     TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated       TEXT,
-    deleted       TEXT    -- gesetzt = Tombstone (Spec §5.6)
+    deleted       TEXT    -- set = tombstone (spec §5.6)
 );
 
 CREATE INDEX event_actor_idx ON event (actor_id);
 CREATE INDEX event_start_idx ON event (start_time) WHERE deleted IS NULL;
 
--- Follower lokaler Actors (Spec §5.5). remote_actor_id ist die Actor-URI;
--- bewusst ohne Fremdschlüssel auf den Cache remote_actor (ADR 0005).
+-- Followers of local actors (spec §5.5). remote_actor_id is the actor URI;
+-- deliberately without a foreign key to the remote_actor cache (ADR 0005).
 CREATE TABLE follower (
     id                 INTEGER PRIMARY KEY,
     local_actor_id     INTEGER NOT NULL REFERENCES actor (id) ON DELETE CASCADE,
@@ -74,12 +74,12 @@ CREATE TABLE follower (
     UNIQUE (local_actor_id, remote_actor_id)
 );
 
--- Persistente Zustell-Queue (Spec §5.6, ADR 0004).
+-- Persistent delivery queue (spec §5.6, ADR 0004).
 CREATE TABLE delivery_job (
     id              INTEGER PRIMARY KEY,
     actor_id        INTEGER NOT NULL REFERENCES actor (id) ON DELETE CASCADE,
     inbox_url       TEXT    NOT NULL,
-    payload         TEXT    NOT NULL,   -- fertige Activity als JSON
+    payload         TEXT    NOT NULL,   -- finished activity as JSON
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     status          TEXT    NOT NULL DEFAULT 'pending'

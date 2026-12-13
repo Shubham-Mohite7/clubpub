@@ -1,11 +1,11 @@
-//! ClubPub – ActivityPub-Plattform für Vereine.
+//! ClubPub – an ActivityPub platform for clubs.
 //!
-//! Jeder Verein ist ein `Group`-Actor mit eigener Inbox und Outbox. Die
-//! einzige Quelle der Wahrheit für das Verhalten ist `docs/spec.md`; Verweise
-//! wie „Spec: §5.5“ beziehen sich darauf.
+//! Every club is a `Group` actor with its own inbox and outbox. The single
+//! source of truth for behaviour is `docs/spec.md`; references such as
+//! "Spec: §5.5" point there.
 //!
-//! Kennzeichnung im Code: **[Spec]** = W3C ActivityPub/AS2,
-//! **[Konv]** = Mastodon- oder Mobilizon-Konvention (Spec §0.1, ADR 0007).
+//! Markers in the code: **[Spec]** = W3C ActivityPub/AS2,
+//! **[Conv]** = Mastodon or Mobilizon convention (spec §0.1, ADR 0007).
 
 pub mod config;
 pub mod db;
@@ -22,18 +22,18 @@ pub use config::Config;
 pub use error::{Error, Result};
 pub use state::AppState;
 
-/// Eine fertig verdrahtete Anwendung: Router plus Föderationskonfiguration.
+/// A fully wired application: router plus federation configuration.
 pub struct App {
-    /// HTTP-Router inklusive `FederationMiddleware`.
+    /// HTTP router including `FederationMiddleware`.
     pub router: Router,
-    /// Föderationskonfiguration (Domain, HTTP-Client, Signaturen).
+    /// Federation configuration (domain, HTTP client, signatures).
     pub federation: FederationConfig<AppState>,
 }
 
-/// Baut die Anwendung: Datenbank öffnen, Migrationen ausführen,
-/// Föderation konfigurieren, Router erzeugen.
+/// Builds the application: open the database, run migrations, configure
+/// federation, create the router.
 ///
-/// Spec: §5.7 Betrieb
+/// Spec: §5.7 Operations
 pub async fn build(config: Config) -> anyhow::Result<App> {
     let pool = db::connect(&config.database_path()).await?;
     db::migrate(&pool).await?;

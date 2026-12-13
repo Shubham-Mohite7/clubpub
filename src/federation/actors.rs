@@ -317,10 +317,12 @@ pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid base_url: {err}")))?;
     let url = Url::parse(&config.web_club_url(&actor.slug))
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid web club url: {err}")))?;
-    let summary = if actor.summary.is_empty() {
+    // `actor.summary` is the plain-text source; HTML is generated on output
+    // (§5.3 text fields, §5.11.4).
+    let summary = if actor.summary.trim().is_empty() {
         None
     } else {
-        Some(actor.summary.clone())
+        Some(crate::domain::text::plain_text_to_html(&actor.summary))
     };
     let location = club_location(actor, config);
     Ok(Group {

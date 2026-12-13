@@ -88,6 +88,9 @@ fn non_empty(value: Option<&str>) -> Option<String> {
 /// Spec: §5.10.5, §5.10.6 field codes
 fn validate_patch(config: &crate::config::Config, patch: &ClubPatch) -> DomainResult<()> {
     if let Some(name) = &patch.name {
+        if name.trim().is_empty() {
+            return Err(DomainError::validation("name", "required"));
+        }
         if name.chars().count() > MAX_CLUB_NAME {
             return Err(DomainError::validation("name", "too_long"));
         }

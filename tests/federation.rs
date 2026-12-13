@@ -223,7 +223,8 @@ async fn group_object_attachment_property_values() {
         slug: "tv-musterdorf",
         name: "TV Musterdorf 1890 e.V.",
         status: "active",
-        summary: Some("<p>Turnen, Handball, Kinderturnen</p>"),
+        // Plain-text source (§5.3); HTML is generated and escaped on output.
+        summary: Some("Turnen & Handball <Kinder>"),
         category: Some("sports"),
         legal_form: Some("ev"),
         register_nr: Some("VR 1234"),
@@ -260,7 +261,10 @@ async fn group_object_attachment_property_values() {
             { "type": "PropertyValue", "name": "Vereinsregister", "value": "VR 1234, AG Saarbrücken" }
         ])
     );
-    assert_eq!(group["summary"], "<p>Turnen, Handball, Kinderturnen</p>");
+    assert_eq!(
+        group["summary"],
+        "<p>Turnen &amp; Handball &lt;Kinder&gt;</p>"
+    );
     // §5.4.1 revision 3: location name = address line, address = PostalAddress
     // with region/country from [instance].
     assert_eq!(group["location"]["name"], "Hauptstraße 5, 66123 Musterdorf");

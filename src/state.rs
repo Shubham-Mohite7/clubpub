@@ -33,6 +33,10 @@ pub struct AppState {
     ///
     /// Spec: §5.11.3
     pub federation_coalesce_secs: Arc<AtomicU64>,
+    /// HTTP client for deliveries (§5.6): connect 5 s, total 10 s, no
+    /// redirects. One per application, so its connection pool lives in the
+    /// runtime that serves the application (not a process-wide static).
+    pub delivery_client: reqwest::Client,
 }
 
 impl AppState {
@@ -46,6 +50,7 @@ impl AppState {
             federation_coalesce_secs: Arc::new(AtomicU64::new(
                 crate::domain::events::FEDERATE_AFTER_SECS,
             )),
+            delivery_client: crate::delivery::worker::delivery_client(),
         }
     }
 }

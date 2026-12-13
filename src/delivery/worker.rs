@@ -384,16 +384,7 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
     )?;
     let digest = format!("SHA-256={}", Base64.encode(Sha256::digest(payload)));
 
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TOTAL_TIMEOUT)
-            // Redirect targets could not be checked (§5.12); none are followed.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    });
+    let client = &data.delivery_client;
     let request = client
         .post(inbox.clone())
         .header("content-type", "application/activity+json")
@@ -421,6 +412,19 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
 }
 
 /// Adds `secs` to an RFC 3339 timestamp (storage format, §5.3).
+/// Builds the HTTP client for deliveries: connect timeout 5 s, total 10 s,
+/// no redirects (redirect targets could not be checked, §5.12).
+///
+/// Spec: §5.6 Delivery (timeouts, redirects)
+pub fn delivery_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(TOTAL_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 fn add_seconds(rfc3339: &str, secs: i64) -> String {
     let parsed = chrono::DateTime::parse_from_rfc3339(rfc3339)
         .map(|d| d.with_timezone(&chrono::Utc))

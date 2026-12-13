@@ -19,13 +19,13 @@ use axum::http::{header, Request, StatusCode};
 
 const ACTIVITY_JSON: &str = "application/activity+json";
 
-/// AC-01: A Mastodon account finds `@tv-musterdorf@vereine.example` via search
-/// and can follow it.
+/// AC-01, discovery part: a Mastodon account finds
+/// `@tv-musterdorf@vereine.example` via WebFinger search and fetches the actor
+/// as a `Group` per spec §5.4.
 ///
-/// Spec: §5.8 AC-01, §5.2 (WebFinger [Conv], `/v/{slug}`), §5.4, §5.5 Follow
+/// Spec: §5.8 AC-01, §5.2 (WebFinger [Conv], `/v/{slug}`), §5.4
 #[tokio::test]
-#[ignore = "spec §5.8 AC-01 – feature F-01 not built yet"]
-async fn ac01_mastodon_finds_club_via_search_and_can_follow() {
+async fn ac01_mastodon_finds_club_via_webfinger_and_fetches_actor() {
     let app = common::app().await;
     app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
         .await;
@@ -64,6 +64,18 @@ async fn ac01_mastodon_finds_club_via_search_and_can_follow() {
         "https://vereine.example/inbox"
     );
     assert!(group["publicKey"]["publicKeyPem"].is_string());
+}
+
+/// AC-01, follow part: a signed `Follow` from a Mastodon account is accepted
+/// (202) and answered with `Accept{Follow}`, the follower is stored.
+///
+/// Spec: §5.8 AC-01, §5.5 Follow [Spec 7.5]
+#[tokio::test]
+#[ignore = "spec §5.8 AC-01 – Follow/Accept processing (§5.5) not built yet"]
+async fn ac01_mastodon_finds_club_via_search_and_can_follow() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
 
     // Follow: signed Follow from a fake Mastodon account → 202, then
     // Accept{Follow} in its inbox, follower stored.

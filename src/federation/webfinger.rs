@@ -3,19 +3,21 @@
 //! WebFinger is not part of ActivityPub; Mastodon uses it to resolve
 //! `@tv-musterdorf@vereine.example` (spec §5.2, ADR 0007).
 //!
-//! **Status: stub.** The request is validated (400 on missing or malformed
-//! `resource`, 404 for a foreign domain); resolving to an actor comes with
-//! AC-01 and answers 404 until then.
-//!
 //! Spec: §5.2 URL scheme
 
+use crate::db::actors::find_active_actor_by_slug;
 use crate::error::{Error, Result};
 use crate::federation::FedData;
 use activitypub_federation::error::Error as FedError;
-use activitypub_federation::fetch::webfinger::{extract_webfinger_name, WebFingerError};
+use activitypub_federation::fetch::webfinger::{
+    build_webfinger_response_with_type, extract_webfinger_name, WebFingerError,
+    WEBFINGER_CONTENT_TYPE,
+};
 use axum::extract::Query;
-use axum::response::Response;
+use axum::http::header;
+use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
+use url::Url;
 
 /// Query parameters of `GET /.well-known/webfinger`.
 #[derive(Debug, Deserialize)]
@@ -25,16 +27,33 @@ pub struct WebfingerQuery {
 
 /// `GET /.well-known/webfinger?resource=acct:slug@domain` [Conv].
 ///
+/// Answers with a JRD (`application/jrd+json`): `subject` plus a `self`
+/// link of type `application/activity+json` pointing to the actor's ap_id.
+/// The relay (slug `relay`) is resolvable as well. 404 for unknown, pending
+/// or suspended actors and foreign domains; 400 for a malformed `resource`.
+///
 /// Spec: §5.2 URL scheme (AC-01)
 pub async fn webfinger(Query(query): Query<WebfingerQuery>, data: FedData) -> Result<Response> {
     let resource = query
         .resource
         .ok_or_else(|| Error::BadRequest("missing parameter resource".into()))?;
-    let _slug = parse_resource(&resource, &data)?;
-    // TODO(AC-01): look up the actor with this slug (kind = 'group',
-    // status = 'active') or the relay and answer with
-    // build_webfinger_response_with_type (Content-Type application/jrd+json).
-    Err(Error::NotFound)
+    let slug = parse_resource(&resource, &data)?;
+    let actor = find_active_actor_by_slug(&data.db, slug)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let url = Url::parse(&actor.ap_id)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
+    // AS2 actor type as link property [Conv].
+    let kind = match actor.kind.as_str() {
+        "relay" => "Application",
+        _ => "Group",
+    };
+    let jrd = build_webfinger_response_with_type(resource, vec![(url, Some(kind))]);
+    Ok((
+        [(header::CONTENT_TYPE, WEBFINGER_CONTENT_TYPE.clone())],
+        Json(jrd),
+    )
+        .into_response())
 }
 
 /// Validates `resource` and returns the slug.

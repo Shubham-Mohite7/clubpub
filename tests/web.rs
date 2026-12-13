@@ -77,7 +77,6 @@ async fn stubs_return_501() {
     for uri in [
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",
-        "/n/00000000-0000-0000-0000-000000000000",
         "/termine.ics",
         "/karte.geojson",
     ] {
@@ -85,9 +84,11 @@ async fn stubs_return_501() {
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
 
-    // /e/{uuid} and /v/{slug}/outbox are implemented now: unknown uuid → 404
-    // (§5.2 status table); the outbox of the active club → 200.
+    // /e/{uuid}, /n/{uuid} and /v/{slug}/outbox are implemented now: unknown
+    // uuid → 404 (§5.2 status table); the outbox of the active club → 200.
     let response = app.get("/e/00000000-0000-0000-0000-000000000000").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app.get("/n/00000000-0000-0000-0000-000000000000").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = app.get("/v/tv-musterdorf/outbox").await;
     assert_eq!(response.status(), StatusCode::OK);

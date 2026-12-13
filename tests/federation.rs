@@ -2211,3 +2211,172 @@ async fn event_update_delete_recipients_postponing_and_hourly_cap() {
         ]
     );
 }
+
+/// Inserts a note directly into the database.
+async fn insert_note_raw(app: &common::TestApp, club_id: i64, uuid: &str, deleted: Option<&str>) {
+    sqlx::query("INSERT INTO note (uuid, actor_id, content) VALUES (?, ?, 'Hallo Welt, siehe https://example.org!')")
+        .bind(uuid)
+        .bind(club_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    if let Some(d) = deleted {
+        sqlx::query("UPDATE note SET deleted = ? WHERE uuid = ?")
+            .bind(d)
+            .bind(uuid)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+}
+
+/// Spec: §5.4.4 – `GET /n/{uuid}` serves the AS2 `Note` with `id`
+/// `{base_url}/n/{uuid}`, `url` = web UI note URL, `attributedTo` = club,
+/// `content` and `contentMap.de` (HTML from the plain text), `published`,
+/// `sensitive: false`, `to: [Public]`, `cc: [club followers]`, no `summary`.
+#[tokio::test]
+async fn note_route_serves_as2_note_object() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    insert_note_raw(&app, club, "uuid-note", None).await;
+
+    let response = app
+        .request(
+            Request::get("/n/uuid-note")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let note = common::body_json(response).await;
+    assert_eq!(note["type"], "Note");
+    assert_eq!(note["id"], format!("https://{DOMAIN}/n/uuid-note"));
+    assert_eq!(
+        note["url"],
+        format!("https://{DOMAIN}/mitteilung/uuid-note")
+    );
+    assert_eq!(
+        note["attributedTo"],
+        format!("https://{DOMAIN}/v/tv-musterdorf")
+    );
+    let content = note["content"].as_str().unwrap();
+    assert!(content.contains("href=\"https://example.org"), "{content}");
+    assert!(
+        content.contains("rel=\"nofollow noopener noreferrer\""),
+        "{content}"
+    );
+    assert_eq!(note["contentMap"]["de"], note["content"]);
+    assert!(note["published"].is_string());
+    assert_eq!(note["sensitive"], false);
+    assert_eq!(
+        note["to"],
+        serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+    );
+    assert_eq!(
+        note["cc"],
+        serde_json::json!([format!("https://{DOMAIN}/v/tv-musterdorf/followers")])
+    );
+    assert!(
+        note.get("summary").is_none(),
+        "no summary on a Note (§5.4.4)"
+    );
+
+    // Browser → 303 to the web UI note URL.
+    let response = app.get("/n/uuid-note").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("https://{DOMAIN}/mitteilung/uuid-note")
+    );
+}
+
+/// Spec: §5.2 status table for `/n/{uuid}` (as for `/e/{uuid}`): unknown
+/// note or pending/rejected club → 404; suspended club → AS2 403
+/// `club_suspended`, browser 303; deleted note or deleted club → AS2 410
+/// with `Tombstone` (`formerType: "Note"`), browser 303.
+#[tokio::test]
+async fn note_route_status_table() {
+    async fn get_as2(app: &common::TestApp, uuid: &str) -> axum::response::Response<Body> {
+        app.request(
+            Request::get(format!("/n/{uuid}"))
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    let app = common::app().await;
+    let active = app.insert_club("tv-aktiv", "Aktiv", "active").await;
+    let suspended = app.insert_club("tv-susp", "Suspended", "suspended").await;
+    let deleted = app.insert_club("tv-del", "Deleted", "deleted").await;
+    let pending = app.insert_club("tv-pend", "Pending", "pending").await;
+    insert_note_raw(&app, active, "uuid-live", None).await;
+    insert_note_raw(&app, active, "uuid-deleted", Some("2026-12-15T10:00:00Z")).await;
+    insert_note_raw(&app, suspended, "uuid-susp", None).await;
+    insert_note_raw(&app, deleted, "uuid-delclub", None).await;
+    insert_note_raw(&app, pending, "uuid-pend", None).await;
+
+    // active + live → AS2 200 Note; browser 303.
+    assert_eq!(get_as2(&app, "uuid-live").await.status(), StatusCode::OK);
+    assert_eq!(
+        app.get("/n/uuid-live").await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // unknown → 404 for both variants.
+    assert_eq!(
+        get_as2(&app, "uuid-unknown").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get("/n/uuid-unknown").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // pending/rejected club → 404.
+    assert_eq!(
+        get_as2(&app, "uuid-pend").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // suspended club → AS2 403 with the JSON error, browser 303.
+    let response = get_as2(&app, "uuid-susp").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "club_suspended");
+    assert_eq!(
+        app.get("/n/uuid-susp").await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // deleted note → AS2 410 Tombstone (formerType Note), browser 303.
+    let response = get_as2(&app, "uuid-deleted").await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let tomb = common::body_json(response).await;
+    assert_eq!(tomb["type"], "Tombstone");
+    assert_eq!(tomb["formerType"], "Note");
+    assert_eq!(tomb["id"], format!("https://{DOMAIN}/n/uuid-deleted"));
+    assert_eq!(tomb["deleted"], "2026-12-15T10:00:00Z");
+    assert_eq!(
+        app.get("/n/uuid-deleted").await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // deleted club → AS2 410 Tombstone, browser 303.
+    let response = get_as2(&app, "uuid-delclub").await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let tomb = common::body_json(response).await;
+    assert_eq!(tomb["formerType"], "Note");
+    assert_eq!(
+        app.get("/n/uuid-delclub").await.status(),
+        StatusCode::SEE_OTHER
+    );
+}

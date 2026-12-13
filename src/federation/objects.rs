@@ -437,22 +437,68 @@ pub fn validate_event_object(value: &serde_json::Value) -> Vec<String> {
     errors
 }
 
-/// Announcement as AS2 `Note` [Spec].
+/// Announcement as AS2 `Note`: `id` = `{base_url}/n/{uuid}`, `url` = web UI
+/// announcement URL, `attributedTo` = club, `content` and `contentMap.de`
+/// (HTML from the plain-text source, §5.11.4), `published`, `updated`,
+/// `sensitive: false`, `to: [Public]`, `cc: [club followers]`. No `summary`
+/// (Mastodon would show it as a content warning on a Note) [Spec].
 ///
-/// Spec: §4 F-03 Announcements, §5.3 `note`
+/// Spec: §5.4.4 Announcement, §5.3 `note`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Note {
+pub struct NoteObject {
     #[serde(rename = "type")]
     pub kind: NoteType,
     pub id: Url,
+    pub url: Url,
     pub attributed_to: Url,
     pub content: String,
+    pub content_map: HashMap<String, String>,
+    pub published: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_reply_to: Option<Url>,
+    pub updated: Option<String>,
+    pub sensitive: bool,
     pub to: Vec<Url>,
     pub cc: Vec<Url>,
-    pub published: String,
+}
+
+/// Builds the AS2 `Note` of an announcement per §5.4.4 from the stored
+/// plain-text `content` (HTML is generated deterministically on output,
+/// §5.11.4).
+///
+/// Spec: §5.4.4 Announcement, §5.11.4
+pub fn note_object(
+    note: &crate::db::models::Note,
+    club: &Actor,
+    config: &Config,
+) -> Result<NoteObject> {
+    let base = config.base_url();
+    let id = Url::parse(&format!("{base}/n/{}", note.uuid))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid base_url: {err}")))?;
+    let url = Url::parse(&config.web_note_url(&note.uuid))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid web note url: {err}")))?;
+    let attributed_to = Url::parse(&club.ap_id)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
+    let followers = Url::parse(&format!("{}/followers", club.ap_id))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
+    let content = crate::domain::text::plain_text_to_html(&note.content);
+    let mut content_map = HashMap::new();
+    content_map.insert("de".to_owned(), content.clone());
+    Ok(NoteObject {
+        kind: NoteType::Note,
+        id,
+        url,
+        attributed_to,
+        content,
+        content_map,
+        published: note.published.clone(),
+        updated: note.updated.clone(),
+        sensitive: false,
+        to: vec![
+            Url::parse(PUBLIC).map_err(|err| Error::Internal(anyhow::anyhow!("public: {err}")))?
+        ],
+        cc: vec![followers],
+    })
 }
 
 /// `GET /e/{uuid}` – the Event object per §5.4.3. Content negotiation per
@@ -523,6 +569,34 @@ pub async fn event(
 ///
 /// Spec: §5.2 status table, §5.4.3, §5.8 AC-13
 fn event_tombstone_response(event: &Event, config: &Config) -> Result<Response> {
+    tombstone_response(
+        format!("{}/e/{}", config.base_url(), event.uuid),
+        "Event",
+        event.deleted.clone(),
+    )
+}
+
+/// AS2 `Tombstone` for a deleted announcement, answered `410 Gone`
+/// (`formerType: "Note"`, `deleted` when known) (§5.2 status table).
+///
+/// Spec: §5.2 status table, §5.4.4
+fn note_tombstone_response(note: &crate::db::models::Note, config: &Config) -> Result<Response> {
+    tombstone_response(
+        format!("{}/n/{}", config.base_url(), note.uuid),
+        "Note",
+        note.deleted.clone(),
+    )
+}
+
+/// Shared `410 Gone` response with an AS2 `Tombstone` body
+/// (`Content-Type: application/activity+json`).
+///
+/// Spec: §5.2 status table
+fn tombstone_response(
+    id: String,
+    former_type: &'static str,
+    deleted: Option<String>,
+) -> Result<Response> {
     use activitypub_federation::kinds::object::TombstoneType;
     use activitypub_federation::protocol::context::WithContext;
     use axum::http::StatusCode;
@@ -539,9 +613,9 @@ fn event_tombstone_response(event: &Event, config: &Config) -> Result<Response> 
     }
     let tombstone = Tombstone {
         kind: TombstoneType::Tombstone,
-        id: format!("{}/e/{}", config.base_url(), event.uuid),
-        former_type: "Event",
-        deleted: event.deleted.clone(),
+        id,
+        former_type,
+        deleted,
     };
     let mut response = crate::federation::json_response(
         &WithContext::new(
@@ -557,6 +631,61 @@ fn event_tombstone_response(event: &Event, config: &Config) -> Result<Response> 
 /// `GET /n/{uuid}` – announcement as HTML or AS2 JSON.
 ///
 /// Spec: §5.2 URL scheme
-pub async fn note(Path(_uuid): Path<String>, _data: FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /n/{uuid}"))
+/// `GET /n/{uuid}` – the announcement as AS2 `Note` per §5.4.4. Content
+/// negotiation per §5.2: AS2 `Accept` → the Note with
+/// `Content-Type: application/activity+json`; otherwise `303 See Other` to
+/// the web UI note URL. Status table (§5.2) as for events: unknown note or
+/// club pending/rejected → `404`; suspended club → AS2 `403` with the JSON
+/// error `club_suspended`, browser `303`; deleted note or deleted club →
+/// AS2 `410` with a `Tombstone` (`formerType: "Note"`, `deleted` when
+/// known), browser `303`.
+///
+/// Spec: §5.2 URL scheme + status table, §5.4.4 Announcement
+pub async fn note(Path(uuid): Path<String>, headers: HeaderMap, data: FedData) -> Result<Response> {
+    use crate::db::actors::find_actor_by_id;
+    use crate::db::notes::find_note_by_uuid;
+    use crate::federation::actors::{accepts_activity_json, forbidden_response};
+    use crate::federation::{json_response, ACTIVITY_JSON};
+
+    let as2 = accepts_activity_json(&headers);
+    let Some(note) = find_note_by_uuid(&data.db, &uuid).await? else {
+        return Err(Error::NotFound);
+    };
+    let Some(club) = find_actor_by_id(&data.db, note.actor_id).await? else {
+        return Err(Error::NotFound);
+    };
+    let web_redirect =
+        || Ok(axum::response::Redirect::to(&data.config.web_note_url(&uuid)).into_response());
+    match club.status.as_str() {
+        "active" => {
+            if note.deleted.is_some() {
+                if as2 {
+                    note_tombstone_response(&note, &data.config)
+                } else {
+                    web_redirect()
+                }
+            } else if as2 {
+                let object = note_object(&note, &club, &data.config)?;
+                json_response(&object, ACTIVITY_JSON)
+            } else {
+                web_redirect()
+            }
+        }
+        "suspended" => {
+            if as2 {
+                forbidden_response(&club)
+            } else {
+                web_redirect()
+            }
+        }
+        "deleted" => {
+            if as2 {
+                note_tombstone_response(&note, &data.config)
+            } else {
+                web_redirect()
+            }
+        }
+        // pending, rejected, unknown → 404 (§5.2).
+        _ => Err(Error::NotFound),
+    }
 }

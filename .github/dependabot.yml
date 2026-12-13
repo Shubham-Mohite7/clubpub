@@ -9,9 +9,11 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # axum is pinned to 0.7 by activitypub_federation 0.6 (spec §2.2, ADR 0002)
-      - dependency-name: axum
-        versions: [">=0.8"]
+      # Major Cargo updates are done by hand: several crates (axum, rsa, sha2,
+      # reqwest-middleware, …) must move together with activitypub_federation
+      # 0.6 (spec §2.2, ADR 0002).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -56,6 +56,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | all | Review fixes (revision 3): suspension answers `403` instead of `410` (non-destructive); login lockout per email whether or not it exists; separate `terms_version`; unique `Update{Group}` ids; inbox items per club; base URL defined; email change storage; merge-patch media type; feed windows; state transitions with `409 invalid_state`; edit coalescing; location sources; retention and missing columns; JSON-LD terms; ordering of §5.11; M-12. |
 | 2026-12-13 | §5.7.5 | Pre-migration backup named after the newest applied migration (the database stores no binary version). |
 | 2026-12-13 | §5.2, §5.4.1, §5.7.2, §5.7.5 | Clarified after code review: suspended clubs answer `club_suspended`; Place `name` omitted without address; `domain` must be lowercase; `backups/` is mode `0700`. |
+| 2026-12-13 | §4.1, §5.7.1, §0.3 | **Pilot milestone** before the full MVP: federation, events, announcements, feeds, map, minimal club API and reference UI; clubs and moderation via CLI; self-registration, mails, inbox view, reactions, reports and admin API follow in the MVP. New CLI commands `club …` and `domain-block …`; Q-10. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -86,6 +87,10 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
   staging domain and the Mobilizon instance.
 - **Q-09 Third-party UIs on other origins.** Phase 2: bearer tokens and CORS
   for the API (§5.10.2). In the MVP the API is same-origin only.
+- **Q-10 Notices in the pilot.** In the pilot, content can be reported only by
+  email to the operator (address in the Impressum and the terms of use). Check
+  with a lawyer whether that meets the notice-and-action duty of hosting
+  services (Art. 16 DSA) for a small pilot; the report form follows in the MVP.
 
 ## 1. Summary
 
@@ -193,6 +198,44 @@ The figures are estimates, not measurements. A load test belongs in the pilot.
 | Account migration (Move), export | | | Yes |
 | Postgres as an option, multiple regions | | | Yes |
 | RFC 9421 signatures | | | Yes, once Mastodon uses them for outgoing requests |
+
+### 4.1 Pilot milestone
+
+Before the full MVP, a **pilot** runs with a few real clubs (about 3–10) on one
+instance. It proves the core value – clubs are followable from Mastodon and
+Mobilizon, their events federate and appear on the map and in calendars –
+with less code. Everything in the pilot is built exactly as specified in §5;
+the pilot leaves parts out, it does not change behaviour.
+
+| Area | In the pilot | Deferred to the MVP |
+|---|---|---|
+| F-01 Group actor | complete: discovery, receive pipeline, follow/unfollow, remote actor updates and deletes (§5.2, §5.4.1, §5.5.4) | – |
+| Delivery | §5.6 without host health | host health (Q-03, AC-15) |
+| F-02 Events, F-09 relay | complete (§5.4.3, §5.5.3, §5.6, §5.11.3) | – |
+| F-03 Announcements | create and delete | – |
+| F-04, F-05 Map data and feeds | complete (§5.9) | – |
+| F-06 Inbox | incoming `Create{Note}`, `Like`, `Announce` and their `Undo` are answered `202` and discarded | inbox items, reactions and counters (§5.5.2, AC-05, AC-16) |
+| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2) | self-registration, email verification, approval flow, password reset by mail, mails (§5.11.1, §5.11.7) |
+| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands | report form, incoming `Flag` (answered `202` and discarded), admin API (§5.10.3 admin endpoints) |
+| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`; club endpoints for profile, events, announcements, password; data export | registration, verification and reset endpoints, inbox and email endpoints, admin endpoints |
+| Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
+| Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
+
+**Configuration in the pilot:** `[smtp]` is ignored and `[instance]
+registration_open` is forced to `false` (NodeInfo `openRegistrations: false`,
+`auth/register` not routed).
+
+**Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
+part: Argon2id, uniform failures, lockout), AC-21 to AC-24, AC-26, AC-27
+(via CLI), AC-28 (via CLI, without admin API), AC-30, and the interoperability
+protocol §5.8.1 steps 1, 2, 5 to 10. Deferred: AC-05, AC-15, AC-16, AC-19,
+AC-25 (only the outgoing part is in the pilot), AC-29, AC-31, protocol steps 3
+and 4.
+
+**Pilot exit:** the interoperability protocol passes on the staging instance,
+at least three clubs have published events for four weeks, and there is no
+open issue of severity "data loss" or "security". Then the MVP completes the
+deferred parts.
 
 ## 5. MVP specification
 
@@ -826,7 +869,24 @@ ignored (no secure mode in the MVP).
   - `clubpub backup [CONFIG] [--out PATH]`;
   - `clubpub admin create <email>` (prompts for the password; sets
     `email_verified_at` to now, no mail);
-  - `clubpub admin reset-password <email>` (prints a one-time reset link).
+  - `clubpub admin reset-password <email>` (prints a one-time reset link);
+  - `clubpub club create <slug> --name <name> --email <email> [--category
+    <slug>] [--legal-form ev|nev] [--register-nr …] [--register-court …]`:
+    creates an `active` club with key pair and account, prompts for the
+    password, sets `email_verified_at` to now (pilot, §4.1; in the MVP the
+    normal way is registration, §5.11.1);
+  - `clubpub club set-password <slug>` (prompts; revokes all sessions);
+  - `clubpub club suspend <slug> --reason <text>`, `clubpub club unsuspend
+    <slug>`, `clubpub club delete <slug>` (asks for the slug again as
+    confirmation): same state rules and effects as §5.11.5;
+  - `clubpub domain-block add <domain> --reason <text> [--public-note <text>]`,
+    `clubpub domain-block remove <domain>`, `clubpub domain-block list`;
+  - every `club …` and `domain-block …` command writes an `audit_log` entry
+    with `account_id` NULL and `detail` = `cli`.
+  Commands that change data run against the same database file as a running
+  server (WAL mode allows it); effects that need delivery (e.g.
+  `Delete{Group}`) are written as `delivery_job` rows and sent by the running
+  server.
 - Startup order: load and validate the configuration; open the database;
   check `domain` against the instance row (§5.3), abort if it differs; write
   the pre-migration backup if migrations are pending (§5.7.5); run

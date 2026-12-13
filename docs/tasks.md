@@ -5,6 +5,30 @@ extend the spec → test (enable AC-xx from §5.8 or write a unit test) → code
 Status: `[ ]` open, `[~]` scaffold/stub exists or needs alignment with
 the current spec (revision 3), `[x]` done.
 
+## Pilot plan (spec §4.1)
+
+The pilot comes first. Slices in order; each slice is one prompt for the
+coding agent and ends with all its acceptance tests green. Items below that
+the pilot defers are marked *(MVP)*.
+
+| Slice | Content | Spec | Acceptance |
+|---|---|---|---|
+| P1 | Receive pipeline, follow/unfollow, remote actors, basic delivery | §5.5.4, §5.5.1, §5.6 | AC-01, AC-09, AC-14 |
+| P2 | Events: date/place line, Event object, `GET /e/{uuid}`, Create/Update/Delete, cancel, postpone, coalescing; relay Announce, backfill, relay outbox; club outbox pages | §5.4.3, §5.4.5, §5.5.3, §5.6, §5.11.3 | AC-02, AC-03, AC-04, AC-06, AC-11, AC-12, AC-13 |
+| P3 | Announcements (`note`), `GET /n/{uuid}`; `Update{Group}` | §5.4.4, §5.4.1 | AC-18 (rest) |
+| P4 | Categories, `/karte.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
+| P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit tests) |
+| P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 |
+| P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
+| P8 | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
+| P9 | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
+| UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
+| Staging | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
+
+Deferred to the MVP: host health (AC-15), inbox items and reactions (AC-05,
+AC-16), registration, verification, password reset by mail and mails (AC-19,
+AC-31), report form, `Flag` handling and admin API (AC-29).
+
 ## 0. Scaffold and housekeeping
 
 - [x] Project scaffold, licence, CI, Dockerfile – §2.2, ADR 0002–0006

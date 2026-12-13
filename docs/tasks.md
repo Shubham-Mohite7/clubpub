@@ -9,7 +9,7 @@ Status: `[ ]` open, `[~]` scaffold/stub exists, `[x]` done.
 - [x] Project scaffold, licence, CI, Dockerfile – §2.2, ADR 0002–0006
 - [x] Health endpoint `GET /healthz` – §5.2
 - [x] First schema: `instance`, `actor`, `event`, `follower`, `delivery_job` – §5.3
-- [~] WebFinger stub (parses `acct:`, no actor lookup yet) – §5.2
+- [x] WebFinger: resolve `acct:slug@domain` to active actors [Conv] – §5.2
 - [ ] Automate dependency licence check (`cargo deny`) – §2.2, ADR 0003
 - [ ] Resolve open questions Q-02 to Q-04 – §0.3
 - [ ] Verify the Docker build and the static musl binary – §2.2, §5.7
@@ -18,17 +18,17 @@ Status: `[ ]` open, `[~]` scaffold/stub exists, `[x]` done.
 
 ### F-01 Club as Group actor, followable from Mastodon and Mobilizon – §4, §5.2, §5.4, §5.5
 
-- [~] Serialize the Group object per §5.4 (`federation::actors`) – §5.4
-- [ ] Generate a key pair (RSA 2048) when a club is created – §5.3, §5.5
-- [ ] `GET /v/{slug}` with content negotiation (HTML / AS2) – §5.2
-- [~] WebFinger: resolve `acct:slug@domain` to the actor [Conv] – §5.2 → **AC-01**
-- [~] NodeInfo 2.1 [Conv] – §5.2
+- [x] Serialize the Group object per §5.4 (`federation::actors`) – §5.4
+- [x] Generate a key pair (RSA 2048) when a club is created (`federation::actors::generate_keypair`, `db::actors::insert_club`) – §5.3, §5.5
+- [x] `GET /v/{slug}` with content negotiation (HTML / AS2) – §5.2
+- [x] WebFinger: resolve `acct:slug@domain` to the actor [Conv] – §5.2 → **AC-01**
+- [x] NodeInfo 2.1 [Conv] – §5.2
 - [~] Inbox `POST /v/{slug}/inbox` and shared inbox `POST /inbox` with
       signature verification [Conv], 401 on missing/invalid signature – §5.5 → **AC-09**
 - [ ] Domain block list and duplicate detection (`received_activity`) on receipt – §5.3, §5.5
 - [ ] `Follow` → automatic `Accept`, store follower; `Undo{Follow}` – §5.5 → **AC-01**, **AC-04**
 - [~] Outbox as `OrderedCollection`, paged – §5.2
-- [~] Followers/following with `totalItems` only – §5.2
+- [x] Followers/following with `totalItems` only (`federation::outbox`) – §5.2
 - [ ] `Update{Person/Group/Service}` updates the `remote_actor` cache – §5.5
 - [ ] `Delete` of a remote actor/object deletes its data – §5.5
 
@@ -95,7 +95,7 @@ Status: `[ ]` open, `[~]` scaffold/stub exists, `[x]` done.
 
 | AC | Test in `tests/acceptance.rs` | Status |
 |---|---|---|
-| AC-01 | `ac01_mastodon_finds_club_via_search_and_can_follow` | ignored |
+| AC-01 | `ac01_mastodon_finds_club_via_webfinger_and_fetches_actor` (discovery: WebFinger + actor fetch, enabled); `ac01_mastodon_finds_club_via_search_and_can_follow` (Follow/Accept, ignored) | partly – discovery tested, follow ignored |
 | AC-02 | `ac02_new_event_appears_within_one_minute_with_date_and_place` | ignored |
 | AC-03 | `ac03_mobilizon_instance_follows_relay_and_lists_event` | ignored |
 | AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | ignored |

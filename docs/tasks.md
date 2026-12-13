@@ -74,7 +74,7 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 - [x] Receive pipeline steps 1–8 for club, shared and relay inbox – §5.5.4 → **AC-09**, **AC-14** (enabled)
 - [x] `received_activity`, `inbox_queue` and its worker (retries 1 min/5 min/15 min/1 h, then failed) – §5.5.4, ADR 0010
 - [x] `Follow` → `Accept` (embedded Follow), store follower; `Undo{Follow}` – §5.5.1 → **AC-01** follow part (enabled), **AC-04** open
-- [ ] Outbox pages with `Create{Event|Note}` – §5.4.5
+- [~] Outbox pages with `Create{Event}` – §5.4.5 (Note activities come with F-03) → **AC-04** (enabled)
 - [x] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
 - [x] `http_signature_compat(true)`, `signed_fetch_actor` = relay, `UrlVerifier`
       with the `domain_block` list – §5.5.4, §5.12 (full DNS-based SSRF protection
@@ -83,13 +83,13 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
 
-- [~] Event struct per §5.4.3 (summary line, Mobilizon fields, mapping, floats) – §5.4.3 → **AC-12**
-- [ ] German date/place line formatter – §5.4.3
-- [ ] `GET /e/{uuid}`: AS2, `303`, `410` with Tombstone – §5.2 → **AC-13**
-- [ ] `Create`/`Update`/`Delete{Event}`, cancel, `sequence`, coalescing via `federate_after` – §5.6, §5.11.3 → **AC-02**, **AC-06**, **AC-24**
-- [ ] Event state table, `409 invalid_state` – §5.11.3
-- [ ] Postponing with `previous_start_time` / `previousStartTime` – §5.4.3
-- [ ] Location rules: `bbox`, group-wise club fallback, `address_source`/`coordinates_source` – §5.11.6
+- [x] Event struct per §5.4.3 (summary line, Mobilizon fields, mapping, floats) – §5.4.3 → **AC-12** (enabled)
+- [x] German date/place line formatter (4 time cases, status prefixes, DST-safe) – §5.4.3, §5.11.4
+- [x] `GET /e/{uuid}`: AS2, `303`, `410` with Tombstone, full §5.2 status table – §5.2 → **AC-13** (enabled)
+- [x] `Create`/`Update`/`Delete{Event}` as domain functions (`domain::events`), cancel, `sequence`, coalescing via `federate_after` (worker calls `process_due_federation` each poll) – §5.6, §5.11.3, §5.4.5 → **AC-02**, **AC-06** (enabled); **AC-24** open (needs the API)
+- [x] Event state table, `DomainError::InvalidState` (API maps to `409 invalid_state` later) – §5.11.3, §5.10.6
+- [x] Postponing with `previous_start_time` / `previousStartTime` (FEP-8a8e) – §5.4.3
+- [~] Location rules: `bbox` check and group-wise club fallback done – §5.11.6 (`address_source`/`coordinates_source` columns not added yet)
 - [~] Delivery worker: jobs, classification, retry schedule, claiming,
       cleanup – §5.6, ADR 0004 → **AC-15** (partly: sharedInbox bundling and
       host health open)
@@ -103,7 +103,7 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 ### F-04 Map data – §5.9
 
 - [ ] `GET /karte.geojson` with filters, ETag – §5.9.1–§5.9.3 → **AC-07**
-- [ ] Categories enum with labels and Mobilizon ids – §5.9.6
+- [x] Categories enum with German labels and Mobilizon ids – §5.9.6
 - [ ] Map and list in the reference UI (UI repository) – §5.10.4
 
 ### F-05 Feeds – §5.9.4, §5.9.5
@@ -141,9 +141,9 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 
 - [x] `GET /relay` – `Application` per §5.4.2, `303` to `[web] base_url` for
       browsers – §5.2
-- [~] `POST /relay/inbox` – §5.2, §5.5
-- [ ] Relay `Follow` → `Accept` and backfill; `Announce` by URI for new events – §5.5.3 → **AC-03**, **AC-11**
-- [ ] `/relay/outbox`, `/relay/followers`, `/relay/announces/{uuid}` – §5.2
+- [x] `POST /relay/inbox` – §5.2, §5.5.4 (receive pipeline)
+- [x] Relay `Follow` → `Accept` and backfill (one `Announce` per upcoming public event); `Announce` by URI for new events – §5.5.3 → **AC-03**, **AC-11** (enabled)
+- [x] `/relay/outbox` (paged Announces), `/relay/followers` (`totalItems`), `/relay/announces/{uuid}` (Announce / `410` Tombstone) – §5.2, §5.4.5
 
 ### F-10 Client API – §5.10
 
@@ -175,18 +175,18 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 | AC | Test in `tests/acceptance.rs` | Status |
 |---|---|---|
 | AC-01 | `ac01_mastodon_finds_club_via_webfinger_and_fetches_actor` and `ac01_mastodon_finds_club_via_search_and_can_follow` | enabled (both tests) |
-| AC-02 | `ac02_new_event_appears_within_one_minute_with_date_and_place` | ignored |
-| AC-03 | `ac03_mobilizon_instance_follows_relay_and_lists_event` | ignored |
-| AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | ignored |
+| AC-02 | `ac02_new_event_appears_within_one_minute_with_date_and_place` | enabled |
+| AC-03 | `ac03_mobilizon_instance_follows_relay_and_lists_event` | enabled |
+| AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | enabled |
 | AC-05 | `ac05_reply_from_mastodon_lands_in_club_inbox` | ignored |
-| AC-06 | `ac06_updating_and_deleting_an_event_is_delivered` | ignored |
+| AC-06 | `ac06_updating_and_deleting_an_event_is_delivered` | enabled |
 | AC-07 | `ac07_map_shows_active_clubs_and_upcoming_events_filterable` | ignored |
 | AC-08 | `ac08_ical_feed_can_be_subscribed` | ignored |
 | AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | enabled |
 | AC-10 | `ac10_installation_in_under_15_minutes` | ignored (manual check) |
-| AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | ignored (NodeInfo/WebFinger discovery tested in tests/federation.rs; follow + backfill open) |
-| AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | ignored |
-| AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | ignored |
+| AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | enabled |
+| AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | enabled |
+| AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | enabled |
 | AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | enabled |
 | AC-15 | `ac15_delivery_retries_and_host_health` | ignored (classification/retry unit + integration tested; host health open) |
 | AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |

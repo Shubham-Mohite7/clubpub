@@ -45,11 +45,31 @@ pub fn json_response<T: Serialize>(value: &T, content_type: &'static str) -> Res
     Ok(response)
 }
 
+/// Builds the HTTP client for the federation library (remote fetches of
+/// actors and keys): the [`verifier::SafeResolver`] pins connections to
+/// SSRF-checked addresses (disabled with `debug = true`), connect timeout
+/// 5 s, total 10 s, and no automatic redirects – the library follows at
+/// most one redirect itself and re-checks the target
+/// (`fetch_object_http_with_accept`).
+///
+/// Spec: §5.12 SSRF protection, §5.6 (timeouts)
+pub fn fetch_client(debug: bool) -> anyhow::Result<reqwest_middleware::ClientWithMiddleware> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(crate::delivery::worker::CONNECT_TIMEOUT)
+        .timeout(crate::delivery::worker::TOTAL_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(verifier::SafeResolver::new(debug)))
+        .build()
+        .map_err(|err| anyhow::anyhow!("build federation HTTP client: {err}"))?;
+    Ok(reqwest_middleware::ClientWithMiddleware::from(client))
+}
+
 /// Creates the federation configuration for the instance: domain, debug
 /// flag, `http_signature_compat` (signs `(request-target) content-type date
 /// digest host` without `(created)` – required for Mastodon) [Conv], the
 /// relay actor as `signed_fetch_actor` (secure-mode fetches [Spec 7.7]),
-/// and the [`verifier::ClubUrlVerifier`] for the domain blocklist (§5.12).
+/// the [`verifier::ClubUrlVerifier`] for the domain blocklist (§5.12), and
+/// the SSRF-pinned HTTP client [`fetch_client`] (§5.12).
 ///
 /// Spec: §2.2 Rust stack, §5.5.4 (library coverage table), §5.7 Operations,
 /// §5.12 (SSRF)
@@ -62,6 +82,7 @@ pub async fn config(state: AppState) -> anyhow::Result<FederationConfig<AppState
         .ok_or_else(|| anyhow::anyhow!("relay actor missing (ensure_relay must run first)"))?;
     let relay = local_actor::LocalActor::new(relay)?;
     let verifier = verifier::ClubUrlVerifier::new(db, debug);
+    let client = fetch_client(debug)?;
     let config = FederationConfig::builder()
         .domain(domain)
         .app_data(state)
@@ -70,6 +91,8 @@ pub async fn config(state: AppState) -> anyhow::Result<FederationConfig<AppState
         // `(created)`/`(expires)`, required for Mastodon compatibility [Conv].
         .http_signature_compat(true)
         .url_verifier(Box::new(verifier))
+        // §5.12: all library fetches go through the SSRF-pinned client.
+        .client(client)
         // Signed fetches (secure mode) are signed with the relay actor [Spec].
         .signed_fetch_actor(&relay)
         .build()

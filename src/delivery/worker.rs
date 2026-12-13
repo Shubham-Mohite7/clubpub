@@ -405,14 +405,19 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
 
 /// Adds `secs` to an RFC 3339 timestamp (storage format, §5.3).
 /// Builds the HTTP client for deliveries: connect timeout 5 s, total 10 s,
-/// no redirects (redirect targets could not be checked, §5.12).
+/// no redirects (redirect targets could not be checked, §5.12), and the
+/// [`SafeResolver`] that pins connections to SSRF-checked addresses
+/// (disabled with `debug = true`).
 ///
-/// Spec: §5.6 Delivery (timeouts, redirects)
-pub fn delivery_client() -> reqwest::Client {
+/// Spec: §5.6 Delivery (timeouts, redirects), §5.12 SSRF protection
+pub fn delivery_client(debug: bool) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TOTAL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(
+            crate::federation::verifier::SafeResolver::new(debug),
+        ))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }

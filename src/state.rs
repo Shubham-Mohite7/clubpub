@@ -42,6 +42,9 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: Config, db: SqlitePool) -> Self {
         let default_ms = DEFAULT_POLL_INTERVAL.as_millis() as u64;
+        // §5.12: the delivery client pins DNS to SSRF-checked addresses
+        // unless `debug` is set.
+        let delivery_client = crate::delivery::worker::delivery_client(config.debug);
         Self {
             config: Arc::new(config),
             db,
@@ -50,7 +53,7 @@ impl AppState {
             federation_coalesce_secs: Arc::new(AtomicU64::new(
                 crate::domain::events::FEDERATE_AFTER_SECS,
             )),
-            delivery_client: crate::delivery::worker::delivery_client(),
+            delivery_client,
         }
     }
 }

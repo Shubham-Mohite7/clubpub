@@ -358,6 +358,8 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
     }
     let payload = job.payload.as_bytes();
     let key_id = format!("{}#main-key", actor.ap_id);
+    // One Date value for the header and the signature, so they cannot diverge.
+    let date = httpdate::fmt_http_date(SystemTime::now());
     let signature = sign_outgoing(
         &axum::http::Method::POST,
         &path,
@@ -365,9 +367,9 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
         payload,
         &private_key_pem,
         &key_id,
+        &date,
     )?;
     let digest = format!("SHA-256={}", Base64.encode(Sha256::digest(payload)));
-    let date = httpdate::fmt_http_date(SystemTime::now());
 
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     let client = CLIENT.get_or_init(|| {

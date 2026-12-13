@@ -322,11 +322,13 @@ pub fn sign_outgoing(
     body: &[u8],
     private_key_pem: &str,
     key_id: &str,
+    // The `Date` header value of the request (must be the value that is
+    // actually sent, so signature and header cannot diverge).
+    date: &str,
 ) -> Result<String, Error> {
     let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
         .map_err(|err| Error::Internal(anyhow::anyhow!("parse private key: {err}")))?;
     let digest = Base64.encode(Sha256::digest(body));
-    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let signing_string = format!(
         "(request-target): {} {}\nhost: {}\ndate: {}\ndigest: SHA-256={}",
         method.as_str().to_lowercase(),
@@ -492,6 +494,7 @@ mod tests {
     #[test]
     fn sign_outgoing_matches_library_format() {
         let (private_key, _public) = test_keys();
+        let date = httpdate::fmt_http_date(std::time::SystemTime::now());
         let header = sign_outgoing(
             &Method::POST,
             "/inbox",
@@ -499,6 +502,7 @@ mod tests {
             b"{}",
             &private_key,
             "https://vereine.example/relay#main-key",
+            &date,
         )
         .unwrap();
         let params = parse_signature_header(&header).unwrap();

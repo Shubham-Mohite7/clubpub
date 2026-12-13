@@ -54,6 +54,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.13, §5.11.1 | Terms of use („Nutzungsregeln“): file from `[legal] terms_path`, versioned by hash, served by the API; minimum content listed. |
 | 2026-12-13 | §5.10.1, §5.10.3, §5.12 | Search `q` semantics; data export `GET /api/v1/me/export`; synchronised server clock required. |
 | 2026-12-13 | all | Review fixes (revision 3): suspension answers `403` instead of `410` (non-destructive); login lockout per email whether or not it exists; separate `terms_version`; unique `Update{Group}` ids; inbox items per club; base URL defined; email change storage; merge-patch media type; feed windows; state transitions with `409 invalid_state`; edit coalescing; location sources; retention and missing columns; JSON-LD terms; ordering of §5.11; M-12. |
+| 2026-12-13 | §5.7.5 | Pre-migration backup named after the newest applied migration (the database stores no binary version). |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -956,7 +957,7 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
   container image, and SHA-256 checksums; built by CI from a signed tag.
 - **Upgrade:** stop the service, replace the binary, start it. Migrations are
   forward-only. If migrations are pending, the backend first writes
-  `backups/pre-migrate-{old_version}-{timestamp}.sqlite` with `VACUUM INTO`,
+  `backups/pre-migrate-{last_migration}-{timestamp}.sqlite` (`{last_migration}` = version of the newest applied migration, `{timestamp}` = `YYYYMMDD-HHMMSS` UTC; file mode `0600`) with `VACUUM INTO`,
   then migrates. Each migration runs in its own transaction; if one fails,
   earlier ones of the same upgrade stay applied and the process exits
   non-zero – restore the pre-migration backup and use the old binary. Downgrades are not supported;

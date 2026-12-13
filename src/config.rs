@@ -45,38 +45,46 @@ pub struct Config {
 pub struct InstanceConfig {
     /// Instance name (also the relay actor's `name`, §5.4.2).
     pub name: String,
-    /// Region for `addressRegion` (§5.4.3).
+    /// Instance description (shown by the UI, NodeInfo metadata).
+    pub description: String,
+    /// Region for `addressRegion` (§5.4.3, §5.4.1 `location.address`).
     pub region: String,
-    /// Country for `addressCountry` (§5.4.3).
+    /// Country for `addressCountry` (§5.4.3, §5.4.1 `location.address`).
     pub country: String,
-    /// Default time zone of the instance.
+    /// Default time zone of the instance (stored as
+    /// `instance.default_timezone`, §5.3).
     pub timezone: String,
     /// Whether registration is open (NodeInfo `openRegistrations`, §5.2).
     pub registration_open: bool,
+    /// Bounding box `[min_lon, min_lat, max_lon, max_lat]` of the region
+    /// (§5.11.6).
+    pub bbox: [f64; 4],
 }
 
 impl Default for InstanceConfig {
     fn default() -> Self {
         Self {
             name: "Vereine im Saarland".to_owned(),
+            description: String::new(),
             region: "Saarland".to_owned(),
             country: "DE".to_owned(),
             timezone: "Europe/Berlin".to_owned(),
             registration_open: true,
+            bbox: [6.35, 49.1, 7.41, 49.64],
         }
     }
 }
 
 /// `[web]` section: URLs of the web UI (ADR 0009). The paths are templates
-/// with `{slug}`, `{uuid}` and `{token}`.
+/// with `{slug}`, `{uuid}`, `{token}` and `{id}` (= `actor.id`).
 ///
 /// Spec: §5.7.2 Configuration
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WebConfig {
-    /// Base URL of the web UI; empty = derived from `domain`
-    /// (`https://{domain}`, `http` in debug mode). Must have the same host
-    /// as `domain` (§5.4: Mastodon drops `url` on a different host).
+    /// Base URL of the web UI; empty = derived from `domain`. Must equal
+    /// `{base_url}` exactly: `scheme://domain` only, no path, no trailing
+    /// slash, no port (§5.3, §5.7.2).
     pub base_url: String,
     /// Club page template.
     pub club: String,
@@ -88,6 +96,14 @@ pub struct WebConfig {
     pub verify_email: String,
     /// Password reset page template.
     pub reset_password: String,
+    /// Login page.
+    pub login: String,
+    /// "Forgot password" page.
+    pub forgot_password: String,
+    /// Admin club detail page template (`{id}` = `actor.id`).
+    pub admin_club: String,
+    /// Admin reports page.
+    pub admin_reports: String,
 }
 
 impl Default for WebConfig {
@@ -99,6 +115,10 @@ impl Default for WebConfig {
             note: "/mitteilung/{uuid}".to_owned(),
             verify_email: "/registrieren/bestaetigen?token={token}".to_owned(),
             reset_password: "/passwort-zuruecksetzen?token={token}".to_owned(),
+            login: "/anmelden".to_owned(),
+            forgot_password: "/passwort-vergessen".to_owned(),
+            admin_club: "/admin/vereine/{id}".to_owned(),
+            admin_reports: "/admin/meldungen".to_owned(),
         }
     }
 }
@@ -141,18 +161,40 @@ impl Config {
             "domain must be a plain host name without scheme and port: {:?}",
             self.domain
         );
-        // §5.7.2: [web].base_url must have the same host as `domain`
-        // (§5.4: Mastodon drops `url` on a different host).
+        // §5.7.2, §5.3: [web].base_url must equal `{base_url}` exactly
+        // (scheme://domain, no path, no trailing slash, no port).
         if !self.web.base_url.is_empty() {
-            let url = url::Url::parse(&self.web.base_url)
-                .map_err(|err| anyhow::anyhow!("[web].base_url is not a URL: {err}"))?;
             anyhow::ensure!(
-                url.host_str() == Some(self.domain.as_str()),
-                "[web].base_url host {:?} must equal domain {:?}",
-                url.host_str(),
-                self.domain
+                self.web.base_url == self.base_url(),
+                "[web].base_url must equal {{base_url}} ({}) exactly – no path, no \
+                 trailing slash, no port, no other scheme or host; got {:?}",
+                self.base_url(),
+                self.web.base_url
             );
         }
+        // §5.7.2, §5.11.6: bbox = [min_lon, min_lat, max_lon, max_lat], four
+        // finite numbers with min < max, lon in −180..=180, lat in −90..=90.
+        let [min_lon, min_lat, max_lon, max_lat] = self.instance.bbox;
+        anyhow::ensure!(
+            self.instance.bbox.iter().all(|v| v.is_finite()),
+            "[instance].bbox must be finite: {:?}",
+            self.instance.bbox
+        );
+        anyhow::ensure!(
+            min_lon < max_lon && min_lat < max_lat,
+            "[instance].bbox must be [min_lon, min_lat, max_lon, max_lat] with min < max: {:?}",
+            self.instance.bbox
+        );
+        anyhow::ensure!(
+            (-180.0..=180.0).contains(&min_lon) && (-180.0..=180.0).contains(&max_lon),
+            "[instance].bbox longitude out of −180..=180: {:?}",
+            self.instance.bbox
+        );
+        anyhow::ensure!(
+            (-90.0..=90.0).contains(&min_lat) && (-90.0..=90.0).contains(&max_lat),
+            "[instance].bbox latitude out of −90..=90: {:?}",
+            self.instance.bbox
+        );
         Ok(())
     }
 
@@ -218,6 +260,35 @@ impl Config {
         self.web_url(&self.web.reset_password, "token", token)
     }
 
+    /// Web UI URL of the login page (`login` template).
+    ///
+    /// Spec: §5.7.2 Configuration (`[web]`), §5.11.2
+    pub fn web_login_url(&self) -> String {
+        self.web_path(&self.web.login)
+    }
+
+    /// Web UI URL of the "forgot password" page (`forgot_password` template).
+    ///
+    /// Spec: §5.7.2 Configuration (`[web]`), §5.11.2
+    pub fn web_forgot_password_url(&self) -> String {
+        self.web_path(&self.web.forgot_password)
+    }
+
+    /// Web UI URL of an admin club detail page (`admin_club` template with
+    /// `{id}` = `actor.id`).
+    ///
+    /// Spec: §5.7.2 Configuration (`[web]`), §5.10.3
+    pub fn web_admin_club_url(&self, id: i64) -> String {
+        self.web_url(&self.web.admin_club, "id", &id.to_string())
+    }
+
+    /// Web UI URL of the admin reports page (`admin_reports` template).
+    ///
+    /// Spec: §5.7.2 Configuration (`[web]`), §5.10.3
+    pub fn web_admin_reports_url(&self) -> String {
+        self.web_path(&self.web.admin_reports)
+    }
+
     /// Fills `{key}` in a `[web]` path template and prepends the web UI base
     /// URL.
     fn web_url(&self, template: &str, key: &str, value: &str) -> String {
@@ -226,6 +297,11 @@ impl Config {
             self.web_base_url(),
             template.replace(&format!("{{{key}}}"), value)
         )
+    }
+
+    /// `[web]` path template without placeholders.
+    fn web_path(&self, template: &str) -> String {
+        format!("{}{template}", self.web_base_url())
     }
 }
 
@@ -247,10 +323,12 @@ mod tests {
         );
         // §5.7.2: [instance] and [web] defaults.
         assert_eq!(config.instance.name, "Vereine im Saarland");
+        assert_eq!(config.instance.description, "");
         assert_eq!(config.instance.region, "Saarland");
         assert_eq!(config.instance.country, "DE");
         assert_eq!(config.instance.timezone, "Europe/Berlin");
         assert!(config.instance.registration_open);
+        assert_eq!(config.instance.bbox, [6.35, 49.1, 7.41, 49.64]);
         assert_eq!(config.web.club, "/verein/{slug}");
         assert_eq!(config.web.event, "/termin/{uuid}");
         assert_eq!(config.web.note, "/mitteilung/{uuid}");
@@ -262,6 +340,10 @@ mod tests {
             config.web.reset_password,
             "/passwort-zuruecksetzen?token={token}"
         );
+        assert_eq!(config.web.login, "/anmelden");
+        assert_eq!(config.web.forgot_password, "/passwort-vergessen");
+        assert_eq!(config.web.admin_club, "/admin/vereine/{id}");
+        assert_eq!(config.web.admin_reports, "/admin/meldungen");
         assert_eq!(config.web_base_url(), "https://vereine.example");
     }
 
@@ -275,29 +357,63 @@ mod tests {
         }
     }
 
-    /// Spec: §5.7.2 – `[web].base_url` defaults to `https://{domain}`
-    /// (`http` in debug mode) and must have the same host as `domain`.
+    /// Spec: §5.7.2, §5.3 – `[web].base_url` defaults to `{base_url}`
+    /// (`https://{domain}`, `http` in debug) and must equal it **exactly**:
+    /// no path, no trailing slash, no port, no other scheme or host.
     #[test]
-    fn web_base_url_defaults_and_host_validation() {
+    fn web_base_url_must_equal_base_url_exactly() {
         // No [web] section: default derived from domain.
         let config = Config::parse(MINIMAL).unwrap();
         assert_eq!(config.web_base_url(), "https://vereine.example");
         let debug = Config::parse(&format!("{MINIMAL}debug = true\n")).unwrap();
         assert_eq!(debug.web_base_url(), "http://vereine.example");
 
-        // Same host: accepted.
+        // Exact match: accepted (https normally, http in debug).
         let text = format!("{MINIMAL}[web]\nbase_url = \"https://vereine.example\"\n");
-        assert!(Config::parse(&text).is_ok());
+        assert!(Config::parse(&text).is_ok(), "exact match");
+        let text = format!("{MINIMAL}debug = true\n[web]\nbase_url = \"http://vereine.example\"\n");
+        assert!(Config::parse(&text).is_ok(), "exact match in debug");
 
-        // Different host: rejected (§5.4: Mastodon drops `url` on another host).
-        let text = format!("{MINIMAL}[web]\nbase_url = \"https://ui.other.example\"\n");
-        assert!(Config::parse(&text).is_err(), "foreign base_url host");
-        let text = format!("{MINIMAL}[web]\nbase_url = \"not a url\"\n");
-        assert!(Config::parse(&text).is_err(), "unparseable base_url");
+        for bad in [
+            "https://vereine.example/",     // trailing slash
+            "https://vereine.example/ui",   // path
+            "http://vereine.example",       // other scheme (not debug)
+            "https://vereine.example:8443", // port
+            "https://ui.other.example",     // other host
+            "not a url",
+        ] {
+            let text = format!("{MINIMAL}[web]\nbase_url = {bad:?}\n");
+            assert!(Config::parse(&text).is_err(), "{bad} must be rejected");
+        }
+        // In debug, https is the wrong scheme.
+        let text =
+            format!("{MINIMAL}debug = true\n[web]\nbase_url = \"https://vereine.example\"\n");
+        assert!(Config::parse(&text).is_err(), "https rejected in debug");
     }
 
-    /// Spec: §5.7.2 – path templates with `{slug}`, `{uuid}`, `{token}` are
-    /// filled into the web UI URLs.
+    /// Spec: §5.7.2, §5.11.6 – `[instance] bbox` = [min_lon, min_lat, max_lon,
+    /// max_lat], 4 finite numbers, min < max, lon −180..180, lat −90..90.
+    #[test]
+    fn instance_bbox_is_validated() {
+        assert!(Config::parse(MINIMAL).is_ok(), "default bbox");
+        let ok = format!("{MINIMAL}[instance]\nbbox = [6.0, 49.0, 8.0, 50.0]\n");
+        assert!(Config::parse(&ok).is_ok());
+
+        for bad in [
+            "[8.0, 49.0, 6.0, 50.0]",     // min_lon > max_lon
+            "[6.0, 50.0, 8.0, 49.0]",     // min_lat > max_lat
+            "[200.0, 49.0, 201.0, 50.0]", // lon out of range
+            "[6.0, -95.0, 8.0, 50.0]",    // lat out of range
+            "[nan, 49.0, 8.0, 50.0]",     // not finite
+            "[6.0, 49.0, 8.0]",           // only 3 numbers
+        ] {
+            let text = format!("{MINIMAL}[instance]\nbbox = {bad}\n");
+            assert!(Config::parse(&text).is_err(), "{bad} must be rejected");
+        }
+    }
+
+    /// Spec: §5.7.2 – path templates with `{slug}`, `{uuid}`, `{token}` and
+    /// `{id}` are filled into the web UI URLs.
     #[test]
     fn web_url_templates_are_filled() {
         let config = Config::parse(MINIMAL).unwrap();
@@ -320,6 +436,19 @@ mod tests {
         assert_eq!(
             config.web_reset_password_url("tok123"),
             "https://vereine.example/passwort-zuruecksetzen?token=tok123"
+        );
+        assert_eq!(config.web_login_url(), "https://vereine.example/anmelden");
+        assert_eq!(
+            config.web_forgot_password_url(),
+            "https://vereine.example/passwort-vergessen"
+        );
+        assert_eq!(
+            config.web_admin_club_url(42),
+            "https://vereine.example/admin/vereine/42"
+        );
+        assert_eq!(
+            config.web_admin_reports_url(),
+            "https://vereine.example/admin/meldungen"
         );
 
         // Custom templates of another UI.

@@ -20,14 +20,17 @@ debug = false
 # Optional [instance] section; the values shown are the defaults (spec §5.7.2).
 [instance]
 name = "Vereine im Saarland"
+description = ""               # shown by the UI, NodeInfo metadata
 region = "Saarland"            # addressRegion of events (§5.4.3)
 country = "DE"                 # addressCountry of events (§5.4.3)
-timezone = "Europe/Berlin"
+timezone = "Europe/Berlin"    # stored as instance.default_timezone (§5.3)
 registration_open = true       # NodeInfo openRegistrations, register endpoint
+bbox = [6.35, 49.1, 7.41, 49.64]   # [min_lon, min_lat, max_lon, max_lat] of the region (§5.11.6)
 
-# Optional [web] section: URLs of the web UI (ADR 0009). base_url must have the
-# same host as `domain` above; it defaults to https://{domain} (http when
-# debug = true). The paths are templates with {slug}, {uuid} and {token}.
+# Optional [web] section: URLs of the web UI (ADR 0009). base_url must equal
+# https://{domain} exactly (http://{domain} when debug = true): no path, no
+# trailing slash, no port (§5.3, §5.7.2). It defaults to that value.
+# The paths are templates with {slug}, {uuid}, {token} and {id}.
 [web]
 base_url = "https://vereine.example"
 club = "/verein/{slug}"
@@ -35,6 +38,10 @@ event = "/termin/{uuid}"
 note = "/mitteilung/{uuid}"
 verify_email = "/registrieren/bestaetigen?token={token}"
 reset_password = "/passwort-zuruecksetzen?token={token}"
+login = "/anmelden"
+forgot_password = "/passwort-vergessen"
+admin_club = "/admin/vereine/{id}"
+admin_reports = "/admin/meldungen"
 
 # Optional: SMTP for email (e.g. approval notices). Without this section no email is sent.
 # [smtp]

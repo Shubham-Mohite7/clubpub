@@ -1644,3 +1644,136 @@ async fn delivery_worker_classifies_retries_and_purges_on_410() {
     // The fake server recorded the delivery, signed with the club key.
     assert_eq!(fake.received.lock().expect("lock").len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// GET /e/{uuid} (spec §5.2 status table + content negotiation)
+// ---------------------------------------------------------------------------
+
+async fn insert_event_raw(app: &common::TestApp, club_id: i64, uuid: &str, deleted: Option<&str>) {
+    sqlx::query(
+        "INSERT INTO event (uuid, actor_id, name, start_time, end_time, location_name, locality, lat, lon)
+         VALUES (?, ?, 'Kinderturnen', '2027-01-15T16:00:00Z', '2027-01-15T17:00:00Z', 'Turnhalle', 'Musterdorf', 49.23, 7.0)",
+    )
+    .bind(uuid)
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    if let Some(d) = deleted {
+        sqlx::query("UPDATE event SET deleted = ? WHERE uuid = ?")
+            .bind(d)
+            .bind(uuid)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+}
+
+/// Spec: §5.2 status table for `/e/{uuid}`, §5.4.3 – active club + live
+/// event: AS2 → 200 Event with activity+json, browser → 303 to the web UI
+/// event URL; unknown uuid / pending club → 404; suspended club → AS2 403
+/// `club_suspended` + browser 303; deleted club / deleted event → AS2 410
+/// Tombstone (`formerType: "Event"`) + browser 303.
+#[tokio::test]
+async fn event_route_status_table_and_negotiation() {
+    async fn get_as2(app: &common::TestApp, uuid: &str) -> axum::response::Response<Body> {
+        app.request(
+            Request::get(format!("/e/{uuid}"))
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+    async fn get_browser(app: &common::TestApp, uuid: &str) -> axum::response::Response<Body> {
+        app.get(&format!("/e/{uuid}")).await
+    }
+
+    let app = common::app().await;
+    let active = app.insert_club("tv-aktiv", "Aktiv", "active").await;
+    let suspended = app.insert_club("tv-susp", "Suspended", "suspended").await;
+    let deleted = app.insert_club("tv-del", "Deleted", "deleted").await;
+    let pending = app.insert_club("tv-pend", "Pending", "pending").await;
+    insert_event_raw(&app, active, "uuid-live", None).await;
+    insert_event_raw(&app, active, "uuid-deleted", Some("2026-12-15T10:00:00Z")).await;
+    insert_event_raw(&app, suspended, "uuid-susp", None).await;
+    insert_event_raw(&app, deleted, "uuid-delclub", None).await;
+    insert_event_raw(&app, pending, "uuid-pend", None).await;
+
+    // active + live: AS2 200 Event, browser 303 to the web UI URL.
+    let response = get_as2(&app, "uuid-live").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let event = common::body_json(response).await;
+    assert_eq!(event["type"], "Event");
+    assert_eq!(event["id"], "https://vereine.example/e/uuid-live");
+    assert_eq!(event["name"], "Kinderturnen");
+    assert!(event["summary"].as_str().unwrap().contains("📅"));
+    let response = get_browser(&app, "uuid-live").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "https://vereine.example/termin/uuid-live"
+    );
+
+    // unknown uuid → 404 for both.
+    assert_eq!(
+        get_as2(&app, "uuid-unknown").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get_browser(&app, "uuid-unknown").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // pending club → 404 for both.
+    assert_eq!(
+        get_as2(&app, "uuid-pend").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get_browser(&app, "uuid-pend").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // suspended club → AS2 403 with JSON error club_suspended; browser 303.
+    let response = get_as2(&app, "uuid-susp").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "club_suspended");
+    assert_eq!(
+        get_browser(&app, "uuid-susp").await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // deleted event of an active club → AS2 410 Tombstone; browser 303.
+    let response = get_as2(&app, "uuid-deleted").await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let tomb = common::body_json(response).await;
+    assert_eq!(tomb["type"], "Tombstone");
+    assert_eq!(tomb["formerType"], "Event");
+    assert_eq!(tomb["id"], "https://vereine.example/e/uuid-deleted");
+    assert_eq!(tomb["deleted"], "2026-12-15T10:00:00Z");
+    assert_eq!(
+        get_browser(&app, "uuid-deleted").await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // deleted club → AS2 410 Tombstone; browser 303.
+    let response = get_as2(&app, "uuid-delclub").await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let tomb = common::body_json(response).await;
+    assert_eq!(tomb["type"], "Tombstone");
+    assert_eq!(tomb["formerType"], "Event");
+    assert_eq!(
+        get_browser(&app, "uuid-delclub").await.status(),
+        StatusCode::SEE_OTHER
+    );
+}

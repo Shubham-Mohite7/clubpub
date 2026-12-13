@@ -15,7 +15,8 @@ use crate::error::{Error, Result};
 use crate::federation::FedData;
 use activitypub_federation::kinds::object::{EventType, NoteType, PlaceType};
 use axum::extract::Path;
-use axum::response::Response;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -454,12 +455,103 @@ pub struct Note {
     pub published: String,
 }
 
-/// `GET /e/{uuid}` – event as AS2 JSON (or `303` to the web UI for browsers).
-/// Implemented with the §5.2 status table in `domain::events::event_response`.
+/// `GET /e/{uuid}` – the Event object per §5.4.3. Content negotiation per
+/// §5.2: AS2 `Accept` → the Event with `Content-Type: application/activity+json`;
+/// otherwise `303 See Other` to the web UI event URL. Status table (§5.2):
+/// unknown event or club pending/rejected → `404`; suspended club → AS2
+/// `403` with the JSON error `club_suspended`, browser `303`; deleted event
+/// or deleted club → AS2 `410` with a `Tombstone` (`formerType: "Event"`,
+/// `deleted` when known), browser `303`.
 ///
-/// Spec: §5.2 URL scheme, §5.4.3 Event
-pub async fn event(Path(_uuid): Path<String>, _data: FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /e/{uuid}"))
+/// Spec: §5.2 URL scheme + status table, §5.4.3 Event, §5.8 AC-13
+pub async fn event(
+    Path(uuid): Path<String>,
+    headers: HeaderMap,
+    data: FedData,
+) -> Result<Response> {
+    use crate::db::actors::find_actor_by_id;
+    use crate::db::events::find_event_by_uuid;
+    use crate::federation::actors::{accepts_activity_json, forbidden_response};
+    use crate::federation::{json_response, ACTIVITY_JSON};
+
+    let as2 = accepts_activity_json(&headers);
+    let Some(event) = find_event_by_uuid(&data.db, &uuid).await? else {
+        return Err(Error::NotFound);
+    };
+    let Some(club) = find_actor_by_id(&data.db, event.actor_id).await? else {
+        return Err(Error::NotFound);
+    };
+    let web_redirect =
+        || Ok(axum::response::Redirect::to(&data.config.web_event_url(&uuid)).into_response());
+    match club.status.as_str() {
+        "active" => {
+            if event.deleted.is_some() {
+                if as2 {
+                    event_tombstone_response(&event, &data.config)
+                } else {
+                    web_redirect()
+                }
+            } else if as2 {
+                let object = event_object(&event, &club, &data.config)?;
+                json_response(&object, ACTIVITY_JSON)
+            } else {
+                web_redirect()
+            }
+        }
+        "suspended" => {
+            if as2 {
+                forbidden_response(&club)
+            } else {
+                web_redirect()
+            }
+        }
+        "deleted" => {
+            if as2 {
+                event_tombstone_response(&event, &data.config)
+            } else {
+                web_redirect()
+            }
+        }
+        // pending, rejected, unknown → 404 (§5.2).
+        _ => Err(Error::NotFound),
+    }
+}
+
+/// AS2 `Tombstone` for a deleted event (or an event of a deleted club),
+/// answered `410 Gone` with `Content-Type: application/activity+json`;
+/// `deleted` is included when known (§5.2 status table).
+///
+/// Spec: §5.2 status table, §5.4.3, §5.8 AC-13
+fn event_tombstone_response(event: &Event, config: &Config) -> Result<Response> {
+    use activitypub_federation::kinds::object::TombstoneType;
+    use activitypub_federation::protocol::context::WithContext;
+    use axum::http::StatusCode;
+
+    #[derive(Serialize)]
+    struct Tombstone {
+        #[serde(rename = "type")]
+        kind: TombstoneType,
+        id: String,
+        #[serde(rename = "formerType")]
+        former_type: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deleted: Option<String>,
+    }
+    let tombstone = Tombstone {
+        kind: TombstoneType::Tombstone,
+        id: format!("{}/e/{}", config.base_url(), event.uuid),
+        former_type: "Event",
+        deleted: event.deleted.clone(),
+    };
+    let mut response = crate::federation::json_response(
+        &WithContext::new(
+            tombstone,
+            serde_json::json!("https://www.w3.org/ns/activitystreams"),
+        ),
+        crate::federation::ACTIVITY_JSON,
+    )?;
+    *response.status_mut() = StatusCode::GONE;
+    Ok(response)
 }
 
 /// `GET /n/{uuid}` – announcement as HTML or AS2 JSON.

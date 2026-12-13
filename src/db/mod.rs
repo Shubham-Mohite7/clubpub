@@ -4,6 +4,7 @@
 
 pub mod actors;
 pub mod blocks;
+pub mod events;
 pub mod models;
 pub mod queue;
 pub mod startup;

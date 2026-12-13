@@ -252,7 +252,7 @@ fn redirect_to_web(config: &crate::config::Config, actor: &Actor) -> Response {
 /// no `Tombstone` (§5.2 revision 3, §5.11.5).
 ///
 /// Spec: §5.2 status table
-fn forbidden_response(actor: &Actor) -> Result<Response> {
+pub fn forbidden_response(actor: &Actor) -> Result<Response> {
     let body = serde_json::json!({
         "error": "club_suspended",
         "message": format!("club '{}' is suspended", actor.slug),

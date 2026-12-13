@@ -103,14 +103,15 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 
 ### F-04 Map data – §5.9
 
-- [ ] `GET /karte.geojson` with filters, ETag – §5.9.1–§5.9.3 → **AC-07**
+- [x] `GET /karte.geojson` with filters (§5.9.1 params, §5.9.2 window), FeatureCollection per §5.9.3, strong ETag/304 – `src/feeds/geojson.rs` → **AC-07** (enabled)
 - [x] Categories enum with German labels and Mobilizon ids – §5.9.6
+- [x] Shared §5.9.1 query parameters + §5.9.2 selection (`src/feeds/mod.rs`, `src/db/feeds.rs`)
 - [ ] Map and list in the reference UI (UI repository) – §5.10.4
 
 ### F-05 Feeds – §5.9.4, §5.9.5
 
-- [ ] iCal global and per club (crate choice: `icalendar`, ADR) – §5.9.4 → **AC-08**
-- [ ] RSS global and per club – §5.9.5
+- [x] iCal global (`/termine.ics`) and per club (`/v/{slug}.ics`), serialized by hand (ADR 0016), default window today−30d..today+365d, ETag/304 – `src/feeds/ical.rs` → **AC-08** (enabled)
+- [x] RSS global (`/termine.rss`) and per club (`/v/{slug}.rss`), serialized by hand (ADR 0016), events+notes newest first, ETag/304/Last-Modified – `src/feeds/rss.rs`
 
 ### F-06 Inbox – §5.5.2
 
@@ -181,8 +182,8 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 | AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | enabled |
 | AC-05 | `ac05_reply_from_mastodon_lands_in_club_inbox` | ignored |
 | AC-06 | `ac06_updating_and_deleting_an_event_is_delivered` | enabled |
-| AC-07 | `ac07_map_shows_active_clubs_and_upcoming_events_filterable` | ignored |
-| AC-08 | `ac08_ical_feed_can_be_subscribed` | ignored |
+| AC-07 | `ac07_map_shows_active_clubs_and_upcoming_events_filterable` | enabled |
+| AC-08 | `ac08_ical_feed_can_be_subscribed` | enabled |
 | AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | enabled |
 | AC-10 | `ac10_installation_in_under_15_minutes` | ignored (manual check) |
 | AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | enabled |

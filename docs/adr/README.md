@@ -21,3 +21,4 @@ Every ADR refers to the affected sections of `docs/spec.md`.
 | [0013](0013-delivery-host-health.md) | Delivery host health | Accepted |
 | [0014](0014-no-geocoding-service.md) | No geocoding service | Accepted |
 | [0015](0015-openapi-generated-from-code.md) | OpenAPI generated from code | Accepted |
+| [0016](0016-feeds-serialized-by-hand.md) | Feeds serialized by hand | Accepted |

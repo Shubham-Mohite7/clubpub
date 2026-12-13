@@ -73,7 +73,6 @@ async fn stubs_return_501() {
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",
         "/v/tv-musterdorf/outbox",
-        "/relay",
         "/e/00000000-0000-0000-0000-000000000000",
         "/n/00000000-0000-0000-0000-000000000000",
         "/termine.ics",

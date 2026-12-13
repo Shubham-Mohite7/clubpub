@@ -2,7 +2,7 @@
 //!
 //! Spec: §5.2 URL scheme, §5.4 Outgoing objects
 
-use crate::db::actors::find_actor_by_slug;
+use crate::db::actors::{find_active_actor_by_slug, find_actor_by_slug};
 use crate::db::models::Actor;
 use crate::error::{Error, Result};
 use crate::federation::{FedData, ACTIVITY_JSON};
@@ -114,16 +114,23 @@ pub struct Endpoints {
     pub shared_inbox: Url,
 }
 
-/// AS2 representation of the relay actor for Mobilizon instances [Conv].
+/// AS2 representation of the relay actor (`Application`) for Mobilizon
+/// instances [Conv], fields per spec §5.4.2.
 ///
-/// Spec: §5.2 (`/relay`), §5.5 Follow to relay
+/// Spec: §5.4.2 Relay (`Application`), §5.2 (`/relay`)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Relay {
     #[serde(rename = "type")]
     pub kind: ApplicationType,
     pub id: Url,
+    /// Web UI root (`[web] base_url` + `/`).
+    pub url: Url,
     pub preferred_username: String,
+    /// Instance name (`[instance] name`).
+    pub name: String,
+    /// `false`: follows are accepted automatically.
+    pub manually_approves_followers: bool,
     pub inbox: Url,
     pub outbox: Url,
     pub followers: Url,
@@ -362,16 +369,129 @@ fn actor_url(actor: &Actor, suffix: &str) -> Result<Url> {
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))
 }
 
-/// `GET /relay` – relay actor as AS2 JSON [Conv].
+/// `GET /relay` – relay actor as AS2 `Application` JSON [Conv] for AS2
+/// requests, `303 See Other` to the web UI root (`[web] base_url` + `/`) for
+/// browsers (ADR 0009).
 ///
-/// Spec: §5.2 URL scheme, §5.5 Follow to relay
-pub async fn relay(_data: FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /relay"))
+/// Spec: §5.2 URL scheme, §5.4.2 Relay
+pub async fn relay(headers: HeaderMap, data: FedData) -> Result<Response> {
+    let actor = find_active_actor_by_slug(&data.db, "relay")
+        .await?
+        .ok_or(Error::NotFound)?;
+    if accepts_activity_json(&headers) {
+        let relay = relay_from_actor(&actor, &data.config)?;
+        crate::federation::json_response(&WithContext::new(relay, group_context()), ACTIVITY_JSON)
+    } else {
+        Ok(Redirect::to(&format!("{}/", data.config.web_base_url())).into_response())
+    }
+}
+
+/// Builds the AS2 `Application` object of the relay actor per spec §5.4.2:
+/// `id` = `{base_url}/relay`, `preferredUsername` `relay`, instance name,
+/// inbox/outbox/followers, `endpoints.sharedInbox`, `publicKey`,
+/// `manuallyApprovesFollowers: false`.
+///
+/// Spec: §5.4.2 Relay, §5.2 URL scheme
+pub fn relay_from_actor(actor: &Actor, config: &crate::config::Config) -> Result<Relay> {
+    let ap_id = actor_url(actor, "")?;
+    let shared_inbox = Url::parse(&format!("{}/inbox", config.base_url()))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid base_url: {err}")))?;
+    let url = Url::parse(&format!("{}/", config.web_base_url()))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid web base_url: {err}")))?;
+    Ok(Relay {
+        kind: ApplicationType::Application,
+        id: ap_id.clone(),
+        url,
+        preferred_username: actor.slug.clone(),
+        name: actor.name.clone(),
+        manually_approves_followers: false,
+        inbox: actor_url(actor, "/inbox")?,
+        outbox: actor_url(actor, "/outbox")?,
+        followers: actor_url(actor, "/followers")?,
+        endpoints: Endpoints { shared_inbox },
+        public_key: PublicKey {
+            id: format!("{ap_id}#main-key"),
+            owner: ap_id,
+            public_key_pem: actor.public_key_pem.clone(),
+        },
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Config, InstanceConfig, WebConfig};
+
+    fn test_config() -> Config {
+        Config {
+            domain: "vereine.example".to_owned(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            data_dir: "/tmp".into(),
+            admin_email: "admin@vereine.example".to_owned(),
+            debug: false,
+            instance: InstanceConfig::default(),
+            web: WebConfig::default(),
+            smtp: None,
+        }
+    }
+
+    fn relay_actor() -> Actor {
+        Actor {
+            id: 1,
+            kind: "relay".to_owned(),
+            slug: "relay".to_owned(),
+            ap_id: "https://vereine.example/relay".to_owned(),
+            name: "Vereine im Saarland".to_owned(),
+            summary: String::new(),
+            category: None,
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: None,
+            postal_code: None,
+            locality: None,
+            lat: None,
+            lon: None,
+            osm_ref: None,
+            status: "active".to_owned(),
+            status_reason: None,
+            approved_at: None,
+            discoverable: true,
+            private_key_pem: Some("PRIVATE".to_owned()),
+            public_key_pem: "PUBLIC".to_owned(),
+            created_at: "2026-12-01T10:00:00Z".to_owned(),
+            updated_at: "2026-12-01T10:00:00Z".to_owned(),
+        }
+    }
+
+    /// Spec: §5.4.2 – the relay `Application` object: id {base_url}/relay,
+    /// preferredUsername relay, instance name, inbox/outbox/followers,
+    /// sharedInbox, publicKey, manuallyApprovesFollowers false.
+    #[test]
+    fn relay_from_actor_matches_spec_5_4_2() {
+        let config = test_config();
+        let relay = relay_from_actor(&relay_actor(), &config).unwrap();
+        let json = serde_json::to_value(WithContext::new(relay, group_context())).unwrap();
+        assert_eq!(json["type"], "Application");
+        assert_eq!(json["id"], "https://vereine.example/relay");
+        assert_eq!(json["url"], "https://vereine.example/");
+        assert_eq!(json["preferredUsername"], "relay");
+        assert_eq!(json["name"], "Vereine im Saarland");
+        assert_eq!(json["manuallyApprovesFollowers"], false);
+        assert_eq!(json["inbox"], "https://vereine.example/relay/inbox");
+        assert_eq!(json["outbox"], "https://vereine.example/relay/outbox");
+        assert_eq!(json["followers"], "https://vereine.example/relay/followers");
+        assert_eq!(
+            json["endpoints"]["sharedInbox"],
+            "https://vereine.example/inbox"
+        );
+        assert_eq!(
+            json["publicKey"]["id"],
+            "https://vereine.example/relay#main-key"
+        );
+        assert_eq!(json["publicKey"]["publicKeyPem"], "PUBLIC");
+    }
 
     /// Spec: §5.3, §5.5 [Conv] – RSA 2048 key pair in PEM format.
     #[test]

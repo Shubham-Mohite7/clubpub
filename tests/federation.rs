@@ -510,6 +510,50 @@ async fn nodeinfo_2_1_document_shape() {
     assert_eq!(doc["usage"]["users"]["total"], 1);
 }
 
+/// Spec: §5.2, §5.4.2 – `GET /relay` with AS2 Accept serves the relay as
+/// `Application` with `Content-Type: application/activity+json`.
+#[tokio::test]
+async fn relay_returns_application_as2() {
+    let app = common::app().await;
+    // The relay actor is created at startup (db::actors::ensure_relay).
+    let response = app
+        .request(
+            axum::http::Request::get("/relay")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let relay = common::body_json(response).await;
+    assert_eq!(relay["type"], "Application");
+    assert_eq!(relay["id"], format!("https://{DOMAIN}/relay"));
+    assert_eq!(relay["preferredUsername"], "relay");
+    assert_eq!(relay["manuallyApprovesFollowers"], false);
+    assert_eq!(
+        relay["endpoints"]["sharedInbox"],
+        format!("https://{DOMAIN}/inbox")
+    );
+    assert!(relay["publicKey"]["publicKeyPem"].is_string());
+}
+
+/// Spec: §5.2, ADR 0009 – `GET /relay` with a browser Accept gets 303 to the
+/// web UI base URL + `/`.
+#[tokio::test]
+async fn relay_redirects_browsers_to_web_ui_root() {
+    let app = common::app().await;
+    let response = app.get("/relay").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("https://{DOMAIN}/")
+    );
+}
+
 /// Spec: §5.4 – `location` as `Place` only if lat/lon exist.
 #[tokio::test]
 async fn actor_without_coordinates_has_no_location() {

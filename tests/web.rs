@@ -74,11 +74,7 @@ async fn stubs_return_501() {
     // is implemented now (§5.4.5) and answers 200 for an active club.
     app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
-    for uri in [
-        "/v/tv-musterdorf.ics",
-        "/v/tv-musterdorf.rss",
-        "/termine.ics",
-    ] {
+    for uri in ["/v/tv-musterdorf.rss", "/termine.rss"] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
@@ -91,7 +87,9 @@ async fn stubs_return_501() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = app.get("/v/tv-musterdorf/outbox").await;
     assert_eq!(response.status(), StatusCode::OK);
-    // /karte.geojson is implemented now (§5.9.3): 200 for everyone.
-    let response = app.get("/karte.geojson").await;
-    assert_eq!(response.status(), StatusCode::OK);
+    // /karte.geojson (§5.9.3) and the iCal feeds (§5.9.4) are implemented now.
+    for uri in ["/karte.geojson", "/termine.ics", "/v/tv-musterdorf.ics"] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    }
 }

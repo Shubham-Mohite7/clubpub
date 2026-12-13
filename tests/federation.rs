@@ -655,11 +655,13 @@ async fn club_feeds_answer_404_for_non_active_clubs() {
             let uri = format!("/v/{slug}{suffix}");
             let response = app.get(&uri).await;
             if status == "active" {
-                assert_eq!(
-                    response.status(),
-                    StatusCode::NOT_IMPLEMENTED,
-                    "{uri} (stub)"
-                );
+                // .ics is implemented (§5.9.4); .rss still a stub until item 5.
+                let expected = if suffix == ".ics" {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_IMPLEMENTED
+                };
+                assert_eq!(response.status(), expected, "{uri}");
             } else {
                 assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
             }
@@ -3290,5 +3292,408 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
             .status(),
         StatusCode::BAD_REQUEST,
         "explicit window over 366 days"
+    );
+}
+
+/// Parses an iCal document with the test-only `icalendar` parser
+/// (dev-dependency, ADR 0016) and returns (calendar props, events) as
+/// (name → value) maps.
+type IcsProp = (String, String, bool);
+type IcsEvent = Vec<IcsProp>;
+
+fn parse_ics(ics: &str) -> (Vec<(String, String)>, Vec<IcsEvent>) {
+    let unfolded = icalendar::parser::unfold(ics);
+    let cal = icalendar::parser::read_calendar(&unfolded).expect("parses as iCal");
+    let cal_props = cal
+        .properties
+        .iter()
+        .map(|p| (p.name.as_str().to_uppercase(), p.val.as_str().to_owned()))
+        .collect();
+    let events = cal
+        .components
+        .iter()
+        .filter(|c| c.name.as_str() == "VEVENT")
+        .map(|c| {
+            c.properties
+                .iter()
+                .map(|p| {
+                    (
+                        p.name.as_str().to_uppercase(),
+                        p.val.as_str().to_owned(),
+                        p.params.iter().any(|pa| {
+                            pa.key.as_str().eq_ignore_ascii_case("VALUE")
+                                && pa
+                                    .val
+                                    .as_ref()
+                                    .map(|v| v.as_str().eq_ignore_ascii_case("DATE"))
+                                    .unwrap_or(false)
+                        }),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    (cal_props, events)
+}
+
+fn prop<'a>(props: &'a [(String, String, bool)], name: &str) -> Option<&'a str> {
+    props
+        .iter()
+        .find(|(n, _, _)| n == name)
+        .map(|(_, v, _)| v.as_str())
+}
+
+fn prop_date<'a>(props: &'a [(String, String, bool)], name: &str) -> Option<(&'a str, bool)> {
+    props
+        .iter()
+        .find(|(n, _, _)| n == name)
+        .map(|(_, v, d)| (v.as_str(), *d))
+}
+
+/// Spec: §5.9.4, §5.9.1 – `/termine.ics` and `/v/{slug}.ics`: parses with a
+/// real iCal parser; calendar and VEVENT properties as listed; UTC times for
+/// timed events, `VALUE=DATE` (exclusive DTEND) for all-day in the event's
+/// timezone; DTEND omitted without end; GEO only for own coordinates;
+/// cancelled kept with STATUS:CANCELLED, deleted gone; ETag/304; 400.
+#[tokio::test]
+async fn ical_feeds_parse_and_vevent_fields() {
+    let app = common::app().await;
+    let club = app
+        .insert_club_full(&clubpub::db::actors::NewClub {
+            slug: "tv-musterdorf",
+            name: "TV Musterdorf",
+            status: "active",
+            summary: Some("Turnen und Handball"),
+            category: Some("sports"),
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: Some("Hauptstr. 1"),
+            postal_code: Some("66123"),
+            locality: Some("Musterdorf"),
+            lat: Some(49.23),
+            lon: Some(7.0),
+            keys: &common::test_keypair(),
+        })
+        .await;
+    let in_100 = (chrono::Utc::now() + chrono::Duration::days(100))
+        .format("%Y-%m-%dT10:00:00Z")
+        .to_string();
+    let in_100_end = (chrono::Utc::now() + chrono::Duration::days(100))
+        .format("%Y-%m-%dT12:00:00Z")
+        .to_string();
+    // Timed event with own coordinates, own category, content.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-timed",
+            name: "Kinderturnen; abc,def\\g",
+            start: &in_100,
+            end: Some(&in_100_end),
+            status: "scheduled",
+            category: Some("sports"),
+            lat: Some(49.5),
+            lon: Some(7.1),
+            locality: Some("Musterdorf"),
+        },
+    )
+    .await;
+    sqlx::query("UPDATE event SET content = 'Jeden Dienstag, siehe https://example.org' WHERE uuid = 'uuid-timed'")
+        .execute(&app.state.db).await.unwrap();
+    // Timed event without end and without own coordinates (no GEO, club LOCATION).
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-noend",
+            name: "Offenes Training",
+            start: &in_100,
+            end: None,
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    // All-day event 2027-06-12..2027-06-13 inclusive → DTEND exclusive 20270614.
+    // Stored: start = local midnight 2027-06-12 = 2027-06-11T22:00:00Z,
+    // end = local midnight 2027-06-14 = 2027-06-13T22:00:00Z.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-allday",
+            name: "Vereinsfest",
+            start: "2027-06-11T22:00:00Z",
+            end: Some("2027-06-13T22:00:00Z"),
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    sqlx::query("UPDATE event SET all_day = 1 WHERE uuid = 'uuid-allday'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    // Cancelled event: kept with STATUS:CANCELLED.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-cancelled",
+            name: "Abgesagt",
+            start: &in_100,
+            end: None,
+            status: "cancelled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    // Deleted event: gone.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-deleted",
+            name: "Gelöscht",
+            start: &in_100,
+            end: None,
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    sqlx::query("UPDATE event SET deleted = '2026-12-15T10:00:00Z' WHERE uuid = 'uuid-deleted'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    for (uri, calname) in [
+        ("/termine.ics", "Vereine im Saarland".to_string()), // instance name default
+        ("/v/tv-musterdorf.ics", "TV Musterdorf".to_string()),
+    ] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/calendar; charset=utf-8"
+        );
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .is_none(),
+            "no Content-Disposition"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=300"
+        );
+        let body = common::body_string(response).await;
+        assert!(body.starts_with("BEGIN:VCALENDAR\r\n"));
+        assert!(body.ends_with("END:VCALENDAR\r\n"));
+        assert!(!body.replace("\r\n", "").contains('\n'), "CRLF only");
+        for line in body.split("\r\n") {
+            assert!(line.len() <= 75, "line folded at 75 octets: {line}");
+        }
+        let (cal_props, events) = parse_ics(&body);
+        let get = |n: &str| {
+            cal_props
+                .iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("VERSION").as_deref(), Some("2.0"));
+        assert_eq!(
+            get("PRODID").as_deref(),
+            Some("-//ClubPub//vereine.example//DE")
+        );
+        assert_eq!(get("CALSCALE").as_deref(), Some("GREGORIAN"));
+        assert_eq!(get("METHOD").as_deref(), Some("PUBLISH"));
+        assert_eq!(get("X-WR-CALNAME").as_deref(), Some(calname.as_str()));
+        assert_eq!(get("X-WR-TIMEZONE").as_deref(), Some("Europe/Berlin"));
+        assert_eq!(get("REFRESH-INTERVAL").as_deref(), Some("PT1H"));
+        assert_eq!(get("X-PUBLISHED-TTL").as_deref(), Some("PT1H"));
+
+        // 4 VEVENTs (deleted gone; cancelled kept).
+        assert_eq!(events.len(), 4, "{uri}");
+        let find = |uid: &str| {
+            events
+                .iter()
+                .find(|e| prop(e, "UID") == Some(&format!("{uid}@vereine.example")))
+                .expect(uid)
+        };
+
+        let timed = find("uuid-timed");
+        // The parser unescapes TEXT; the raw body carries the escapes.
+        assert_eq!(
+            prop(timed, "SUMMARY"),
+            Some("Kinderturnen; abc,def\\g"),
+            "parser unescapes TEXT"
+        );
+        assert!(
+            body.contains("SUMMARY:Kinderturnen\\; abc\\,def\\\\g\r\n"),
+            "raw body escapes \\ ; ,"
+        );
+        assert_eq!(prop(timed, "SEQUENCE"), Some("0"));
+        assert!(prop(timed, "DTSTAMP").unwrap().ends_with('Z'));
+        assert_eq!(prop(timed, "STATUS"), Some("CONFIRMED"));
+        assert_eq!(prop(timed, "CATEGORIES"), Some("Sport"));
+        let dtstart = in_100.replace(['-', ':'], "");
+        assert_eq!(prop_date(timed, "DTSTART"), Some((dtstart.as_str(), false)));
+        assert_eq!(
+            prop(timed, "GEO"),
+            Some("49.5;7.1"),
+            "GEO for own coordinates"
+        );
+        assert_eq!(
+            prop(timed, "URL").unwrap(),
+            "https://vereine.example/termin/uuid-timed"
+        );
+        let desc = prop(timed, "DESCRIPTION").unwrap();
+        assert!(
+            desc.contains("Jeden Dienstag"),
+            "plain text content: {desc}"
+        );
+        assert!(
+            desc.contains("https://vereine.example/termin/uuid-timed"),
+            "web URL appended"
+        );
+        assert!(
+            prop(timed, "LOCATION").unwrap().contains("Turnhalle"),
+            "place line with fallback"
+        );
+
+        let noend = find("uuid-noend");
+        assert!(
+            prop(noend, "DTEND").is_none(),
+            "DTEND omitted without end_time"
+        );
+        assert!(
+            prop(noend, "GEO").is_none(),
+            "no GEO without own coordinates"
+        );
+        assert!(
+            prop(noend, "LOCATION")
+                .unwrap()
+                .contains("Hauptstr. 1, 66123 Musterdorf"),
+            "club fallback"
+        );
+
+        let allday = find("uuid-allday");
+        assert_eq!(
+            prop_date(allday, "DTSTART"),
+            Some(("20270612", true)),
+            "VALUE=DATE in event timezone"
+        );
+        assert_eq!(
+            prop_date(allday, "DTEND"),
+            Some(("20270614", true)),
+            "exclusive DTEND"
+        );
+
+        let cancelled = find("uuid-cancelled");
+        assert_eq!(prop(cancelled, "STATUS"), Some("CANCELLED"));
+    }
+
+    // 304 on a matching If-None-Match.
+    let response = app.get("/termine.ics").await;
+    let etag = response.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let response = app
+        .request(
+            Request::get("/termine.ics")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    // 400 on a bad parameter.
+    assert_eq!(
+        app.get("/termine.ics?from=nope").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // limit applies (max 5000, default 2000).
+    let response = app.get("/termine.ics?limit=2").await;
+    let body = common::body_string(response).await;
+    let (_, events) = parse_ics(&body);
+    assert_eq!(events.len(), 2, "limit=2");
+}
+
+/// Spec: §5.9.4 – long German description folds at 75 octets without
+/// splitting a UTF-8 character; unfolded it equals the escaped source.
+#[tokio::test]
+async fn ical_long_description_folds_on_utf8_boundaries() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let soon = (chrono::Utc::now() + chrono::Duration::days(100))
+        .format("%Y-%m-%dT10:00:00Z")
+        .to_string();
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-long",
+            name: "Langes Fest",
+            start: &soon,
+            end: None,
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    let long = "äöüß ".repeat(60); // 360 octets of 2-byte chars + spaces
+    sqlx::query("UPDATE event SET content = ? WHERE uuid = 'uuid-long'")
+        .bind(&long)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    let response = app.get("/termine.ics").await;
+    let body = common::body_string(response).await;
+    for line in body.split("\r\n") {
+        assert!(line.len() <= 75, "folded at 75 octets: {}", line.len());
+    }
+    let unfolded = body.replace("\r\n ", "");
+    let expected = format!(
+        "DESCRIPTION:{}\\n\\nhttps://vereine.example/termin/uuid-long",
+        long.replace('\\', "\\\\")
+            .replace(';', "\\;")
+            .replace(',', "\\,")
+    );
+    if !unfolded.contains(&expected) {
+        for l in unfolded.split('\n') {
+            if l.contains("DESC") || l.contains("SUMMARY") {
+                eprintln!("LINE: {:?}", &l[..l.len().min(120)]);
+            }
+        }
+        eprintln!("EXPECT: {expected:?}");
+    }
+    assert!(
+        unfolded.contains(&expected),
+        "unfolded DESCRIPTION matches the escaped source"
     );
 }

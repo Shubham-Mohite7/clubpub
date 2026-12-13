@@ -107,14 +107,22 @@ pub fn parse_feed_query(
         }
     }
 
-    // Window (§5.9.1): explicit from/to override the endpoint defaults;
-    // missing `to` defaults to `from` + 90 days; an explicit window over 366
-    // days is a 400 (default windows are exempt).
+    // Window (§5.9.1): with no parameters at all the endpoint default window
+    // applies (possibly none, RSS). With explicit `from`/`to` the §5.9.1 table
+    // defaults fill the gaps (`from` = endpoint default or today, `to` =
+    // `from` + 90 days); an explicit window over 366 days is a 400 (default
+    // windows are exempt).
     let explicit_window = from.is_some() || to.is_some();
-    let from_day = from.or(defaults.from);
-    let to_day = to
-        .or_else(|| from_day.map(|d| d + chrono::Duration::days(90)))
-        .or(defaults.to);
+    let (from_day, to_day) = if explicit_window {
+        let f = match from.or(defaults.from) {
+            Some(f) => f,
+            None => today_local(config)?,
+        };
+        let t = to.unwrap_or_else(|| f + chrono::Duration::days(90));
+        (Some(f), Some(t))
+    } else {
+        (defaults.from, defaults.to)
+    };
     let (from_utc, to_end_utc) = match (from_day, to_day) {
         (Some(f), Some(t)) => {
             if t < f {

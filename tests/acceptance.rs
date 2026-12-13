@@ -932,14 +932,41 @@ async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
 ///
 /// Spec: §5.8 AC-08, §5.2 Feeds, §4 F-05
 #[tokio::test]
-#[ignore = "spec §5.8 AC-08 – feature F-05 not built yet"]
 async fn ac08_ical_feed_can_be_subscribed() {
+    use clubpub::domain::events::{
+        cancel_event, create_event, delete_event, update_event, EventInput,
+    };
+
     let app = common::app().await;
     let id = app
         .insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
-    app.insert_event(id, "uuid-1", "Kinderturnen", "2099-01-15T16:00:00Z")
-        .await;
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, id)
+        .await
+        .unwrap()
+        .expect("club row");
+    // Within the default iCal window (today - 30 d .. today + 365 d).
+    let start_local = (chrono::Utc::now() + chrono::Duration::days(100))
+        .with_timezone(&chrono_tz::Europe::Berlin)
+        .format("%Y-%m-%dT14:00")
+        .to_string();
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Kinderturnen".to_owned()),
+            description: Some("Jeden Dienstag in der Turnhalle.".to_owned()),
+            start_local: Some(start_local),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+    let uuid = event.uuid.clone();
+
+    let unfold = |ics: &str| icalendar::parser::unfold(ics);
 
     for uri in ["/termine.ics", "/v/tv-musterdorf.ics"] {
         let response = app.get(uri).await;
@@ -958,7 +985,135 @@ async fn ac08_ical_feed_can_be_subscribed() {
         assert!(ics.contains("DTSTAMP:"));
         assert!(ics.contains("SUMMARY:Kinderturnen\r\n"));
         assert!(ics.trim_end().ends_with("END:VCALENDAR"));
+        // Parses with a real iCal parser (test dev-dependency, ADR 0016).
+        let unfolded = unfold(&ics);
+        let cal = icalendar::parser::read_calendar(&unfolded).expect("parses as iCal");
+        let vevents: Vec<_> = cal
+            .components
+            .iter()
+            .filter(|c| c.name.as_str() == "VEVENT")
+            .collect();
+        assert_eq!(vevents.len(), 1, "{uri}");
+        let uid = vevents[0]
+            .properties
+            .iter()
+            .find(|p| p.name.as_str() == "UID")
+            .expect("UID")
+            .val
+            .as_str()
+            .to_owned();
+        assert_eq!(
+            uid,
+            format!("{uuid}@vereine.example"),
+            "immutable UID (§5.9.4)"
+        );
     }
+
+    // An edit keeps the UID but grows SEQUENCE.
+    update_event(
+        &data,
+        &club,
+        &uuid,
+        &EventInput {
+            name: Some("Kinderturnen (neu)".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("update_event");
+    let response = app.get("/termine.ics").await;
+    let ics = common::body_string(response).await;
+    let unfolded = unfold(&ics);
+    let cal = icalendar::parser::read_calendar(&unfolded).expect("parses");
+    let vevent = cal
+        .components
+        .iter()
+        .find(|c| c.name.as_str() == "VEVENT")
+        .unwrap();
+    let get = |n: &str| {
+        vevent
+            .properties
+            .iter()
+            .find(|p| p.name.as_str() == n)
+            .map(|p| p.val.as_str().to_owned())
+    };
+    assert_eq!(
+        get("UID").as_deref(),
+        Some(format!("{uuid}@vereine.example").as_str())
+    );
+    assert_eq!(
+        get("SEQUENCE").as_deref(),
+        Some("1"),
+        "SEQUENCE grows on edit"
+    );
+    assert_eq!(get("SUMMARY").as_deref(), Some("Kinderturnen (neu)"));
+
+    // Cancelling keeps the event with STATUS:CANCELLED (§5.9.4).
+    cancel_event(&data, &club, &uuid)
+        .await
+        .expect("cancel_event");
+    let response = app.get("/termine.ics").await;
+    let ics = common::body_string(response).await;
+    assert!(
+        ics.contains("STATUS:CANCELLED"),
+        "cancelled stays with STATUS:CANCELLED"
+    );
+
+    // Deleting removes it from the feed.
+    delete_event(&data, &club, &uuid)
+        .await
+        .expect("delete_event");
+    let response = app.get("/termine.ics").await;
+    let ics = common::body_string(response).await;
+    assert!(
+        !ics.contains(&format!("UID:{uuid}@")),
+        "deleted event disappears"
+    );
+
+    // A long German description folds at 75 octets on UTF-8 boundaries.
+    let long_event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Vereinsfest".to_owned()),
+            description: Some("äöüß ".repeat(60)),
+            start_local: Some(
+                (chrono::Utc::now() + chrono::Duration::days(110))
+                    .with_timezone(&chrono_tz::Europe::Berlin)
+                    .format("%Y-%m-%dT14:00")
+                    .to_string(),
+            ),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+    let response = app.get("/termine.ics").await;
+    let ics = common::body_string(response).await;
+    for line in ics.split("\r\n") {
+        assert!(line.len() <= 75, "folded at 75 octets: {}", line.len());
+    }
+    let unfolded = unfold(&ics);
+    let cal = icalendar::parser::read_calendar(&unfolded).expect("parses after unfold");
+    let vevent = cal
+        .components
+        .iter()
+        .find(|c| {
+            c.name.as_str() == "VEVENT"
+                && c.properties.iter().any(|p| {
+                    p.name.as_str() == "UID" && p.val.as_str().starts_with(&long_event.uuid)
+                })
+        })
+        .expect("long event present");
+    let desc = vevent
+        .properties
+        .iter()
+        .find(|p| p.name.as_str() == "DESCRIPTION")
+        .expect("DESCRIPTION")
+        .val
+        .as_str();
+    assert!(desc.contains("äöüß"), "UTF-8 survived folding + unfold");
 }
 
 /// AC-09: Unsigned or incorrectly signed requests to the inbox are rejected

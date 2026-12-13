@@ -36,6 +36,8 @@ url = "2.5.9"
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+icalendar = "0.17.17"   # test-only iCal parser, MIT/Apache-2.0 (ADR 0003, ADR 0016)
+rss = "2.1.2"             # test-only RSS parser, MIT/Apache-2.0 (ADR 0003, ADR 0016)
 tempfile = "3.27.0"
 
 [profile.release]

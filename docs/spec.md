@@ -58,6 +58,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.2, §5.4.1, §5.7.2, §5.7.5 | Clarified after code review: suspended clubs answer `club_suspended`; Place `name` omitted without address; `domain` must be lowercase; `backups/` is mode `0700`. |
 | 2026-12-13 | §4.1, §5.7.1, §0.3 | **Pilot milestone** before the full MVP: federation, events, announcements, feeds, map, minimal club API and reference UI; clubs and moderation via CLI; self-registration, mails, inbox view, reactions, reports and admin API follow in the MVP. New CLI commands `club …` and `domain-block …`; Q-10. |
 | 2026-12-13 | §5.5.4, §5.6, §5.12 | After review of slice P1: inbound signatures verified by ClubPub itself; deliveries follow no redirects (`3xx` = failed), check the inbox URL against the SSRF rules before each attempt, and use the schedule when `Retry-After` is missing. |
+| 2026-12-13 | §5.9.1, §5.9.3, §5.9.4 | Clarified after slice P4: `limit` above the maximum is clamped; `from` alone means 90 days; `upcoming_event_count` excludes cancelled events; source of `X-WR-CALDESC`. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -1168,8 +1169,8 @@ For `/karte.geojson`, `/termine.ics`, `/v/{slug}.ics`, `/termine.rss`,
 | `category` | §5.9.6 slugs, comma-separated (repeats allowed) | all | Events match their effective category (event's, else club's); clubs their own |
 | `place` | text, max 100 characters | – | Case-insensitive match on `locality`, or exact match on a 5-digit `postal_code`; events fall back to the club's |
 | `from` | `YYYY-MM-DD`, a day in the instance timezone | today | Event still running at 00:00 of that day or later |
-| `to` | `YYYY-MM-DD`, inclusive | `from` + 90 days | Event starts before 00:00 of the following day |
-| `limit` | integer | per endpoint | Maximum number of events |
+| `to` | `YYYY-MM-DD`, inclusive | `from` + 90 days (also when only `from` is given); without both parameters the endpoint default window applies | Event starts before 00:00 of the following day |
+| `limit` | integer ≥ 1 | per endpoint | Maximum number of events; values above the endpoint maximum are clamped to it, `0` or negative → `400` |
 
 Unknown parameters are ignored. Unknown category, malformed date, `to < from`
 or an explicitly given window (`from`/`to`) over 366 days → `400` with a
@@ -1194,7 +1195,8 @@ invalid_parameter` with `fields` (§5.10.1).
   `FeatureCollection` of `Point` features, coordinates `[lon, lat]` in WGS 84
   rounded to 5 decimals. Feature `id` is `club:{slug}` or `event:{uuid}`.
 - Clubs: active with coordinates. Properties `type: "club"`, `slug`, `name`,
-  `url` (web UI), `category`, `locality`, `upcoming_event_count`.
+  `url` (web UI), `category`, `locality`, `upcoming_event_count` (events not
+  deleted, not cancelled, not yet ended; postponed ones count).
 - Events: club active, not deleted, not cancelled, within the window. Postponed
   events are included with their `status`. Coordinates: event's own, else the
   club's (`coordinates_source: "club"`); without either the event is omitted.
@@ -1212,7 +1214,8 @@ invalid_parameter` with `fields` (§5.10.1).
   lines folded at 75 octets, TEXT values escaped.
 - Calendar: `VERSION:2.0`, `PRODID:-//ClubPub//{domain}//DE`,
   `CALSCALE:GREGORIAN`, `METHOD:PUBLISH`, `X-WR-CALNAME` (club or instance
-  name), `X-WR-CALDESC`, `X-WR-TIMEZONE:{[instance] timezone}`,
+  name), `X-WR-CALDESC` (instance description for the global feed, club summary as
+  plain text for a club feed), `X-WR-TIMEZONE:{[instance] timezone}`,
   `REFRESH-INTERVAL;VALUE=DURATION:PT1H`, `X-PUBLISHED-TTL:PT1H`.
 - Default window: today − 30 days to today + 365 days (overridden by §5.9.1);
   `limit` default 2000, maximum 5000.

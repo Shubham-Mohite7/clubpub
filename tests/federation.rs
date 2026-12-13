@@ -34,22 +34,42 @@ async fn webfinger_returns_jrd_for_active_club() {
         .iter()
         .find(|l| l["rel"] == "self")
         .expect("self link");
+    // The self link type is exactly application/activity+json (§5.2).
     assert_eq!(self_link["type"], ACTIVITY_JSON);
     assert_eq!(
         self_link["href"],
         format!("https://{DOMAIN}/v/tv-musterdorf")
     );
+    // profile-page link points to the web UI club URL (§5.2, ADR 0009).
+    let profile_link = links
+        .iter()
+        .find(|l| l["rel"] == "http://webfinger.net/rel/profile-page")
+        .expect("profile-page link");
+    assert_eq!(profile_link["type"], "text/html");
+    assert_eq!(
+        profile_link["href"],
+        format!("https://{DOMAIN}/verein/tv-musterdorf")
+    );
 }
 
-/// Spec: §5.2 WebFinger [Conv] – 404 for pending and suspended clubs.
+/// Spec: §5.2 WebFinger [Conv] – 404 for pending, suspended, rejected and
+/// deleted clubs.
 #[tokio::test]
-async fn webfinger_returns_404_for_pending_and_suspended_club() {
+async fn webfinger_returns_404_for_non_active_clubs() {
     let app = common::app().await;
     app.insert_club("pending-club", "Pending", "pending").await;
     app.insert_club("suspended-club", "Suspended", "suspended")
         .await;
+    app.insert_club("rejected-club", "Rejected", "rejected")
+        .await;
+    app.insert_club("deleted-club", "Deleted", "deleted").await;
 
-    for slug in ["pending-club", "suspended-club"] {
+    for slug in [
+        "pending-club",
+        "suspended-club",
+        "rejected-club",
+        "deleted-club",
+    ] {
         let response = app
             .get(&format!(
                 "/.well-known/webfinger?resource=acct:{slug}@vereine.example"
@@ -59,7 +79,8 @@ async fn webfinger_returns_404_for_pending_and_suspended_club() {
     }
 }
 
-/// Spec: §5.2 WebFinger [Conv] – the relay actor (slug `relay`) is resolvable.
+/// Spec: §5.2 WebFinger [Conv] – the relay actor (slug `relay`) resolves with
+/// `self` → ap_id and `profile-page` → `[web] base_url`.
 #[tokio::test]
 async fn webfinger_resolves_relay_actor() {
     let app = common::app().await;
@@ -70,14 +91,20 @@ async fn webfinger_resolves_relay_actor() {
     assert_eq!(response.status(), StatusCode::OK);
     let jrd = common::body_json(response).await;
     assert_eq!(jrd["subject"], "acct:relay@vereine.example");
-    let self_link = jrd["links"]
-        .as_array()
-        .expect("links array")
+    let links = jrd["links"].as_array().expect("links array");
+    let self_link = links
         .iter()
         .find(|l| l["rel"] == "self")
         .expect("self link");
     assert_eq!(self_link["type"], ACTIVITY_JSON);
     assert_eq!(self_link["href"], format!("https://{DOMAIN}/relay"));
+    let profile_link = links
+        .iter()
+        .find(|l| l["rel"] == "http://webfinger.net/rel/profile-page")
+        .expect("profile-page link");
+    assert_eq!(profile_link["type"], "text/html");
+    // [web] base_url (a root URL serializes with a trailing slash).
+    assert_eq!(profile_link["href"], format!("https://{DOMAIN}/"));
 }
 
 /// `GET /v/{slug}` with `Accept: application/activity+json` – the club as

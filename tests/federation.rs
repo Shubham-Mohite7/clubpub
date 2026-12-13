@@ -185,27 +185,14 @@ async fn actor_fetch_returns_as2_for_ld_json_profile_accept() {
     assert_eq!(group["type"], "Group");
 }
 
-/// Spec: §5.2 content negotiation [Spec 3.2] – without an AS2 media type in
-/// `Accept` (or with `text/html`) the club page is HTML with German text:
-/// name, summary, address.
+/// Spec: §5.2 content negotiation [Spec 3.2], ADR 0009 – without an AS2
+/// media type in `Accept` the backend answers `303 See Other` with
+/// `Location` = the web UI club URL (`[web] base_url` + `club` template).
 #[tokio::test]
-async fn actor_fetch_returns_html_page_by_default() {
+async fn actor_fetch_redirects_browsers_to_web_ui() {
     let app = common::app().await;
-    let keys = common::test_keypair();
-    app.insert_club_full(&clubpub::db::actors::NewClub {
-        slug: "tv-musterdorf",
-        name: "TV Musterdorf 1890 e.V.",
-        status: "active",
-        summary: Some("<p>Turnen, Handball</p>"),
-        category: Some("sport"),
-        street: Some("Musterstraße 1"),
-        postal_code: Some("66111"),
-        locality: Some("Saarbrücken"),
-        lat: Some(49.23),
-        lon: Some(7.0),
-        keys: &keys,
-    })
-    .await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
 
     for accept in [None, Some("text/html"), Some("application/json")] {
         let mut request = axum::http::Request::get("/v/tv-musterdorf")
@@ -217,18 +204,15 @@ async fn actor_fetch_returns_html_page_by_default() {
                 .insert(header::ACCEPT, accept.parse().unwrap());
         }
         let response = app.request(request).await;
-        assert_eq!(response.status(), StatusCode::OK, "accept: {accept:?}");
-        let content_type = response.headers()[header::CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        assert!(content_type.starts_with("text/html"), "{content_type}");
-        let html = common::body_string(response).await;
-        assert!(html.contains("TV Musterdorf 1890 e.V."), "name");
-        assert!(html.contains("Turnen, Handball"), "summary");
-        assert!(html.contains("Musterstraße 1"), "street");
-        assert!(html.contains("66111"), "postal code");
-        assert!(html.contains("Saarbrücken"), "locality");
+        assert_eq!(
+            response.status(),
+            StatusCode::SEE_OTHER,
+            "accept: {accept:?}"
+        );
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("https://{DOMAIN}/verein/tv-musterdorf")
+        );
     }
 }
 

@@ -1,8 +1,6 @@
-//! Web interface: routes, server-side templates (askama), static files.
+//! Backend routes that are not federation protocol: health check, feeds.
 //!
-//! No SPA; little JavaScript, only for the map (spec §2.2). User-facing text
-//! is German (ADR 0008).
+//! The backend is headless (ADR 0009): it serves AS2, feeds and the API, no
+//! HTML. All web UI paths belong to the separate UI deployment (§5.7.4).
 
-pub mod assets;
 pub mod routes;
-pub mod templates;

@@ -6,7 +6,6 @@ use crate::db::actors::find_active_actor_by_slug;
 use crate::db::models::Actor;
 use crate::error::{Error, Result};
 use crate::federation::{FedData, ACTIVITY_JSON};
-use crate::web::templates;
 use activitypub_federation::http_signatures::{generate_actor_keypair, Keypair};
 use activitypub_federation::kinds::actor::{ApplicationType, GroupType};
 use activitypub_federation::kinds::object::PlaceType;
@@ -14,7 +13,7 @@ use activitypub_federation::protocol::context::WithContext;
 use activitypub_federation::protocol::public_key::PublicKey;
 use axum::extract::Path;
 use axum::http::{header, HeaderMap};
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -77,10 +76,11 @@ pub struct Relay {
     pub public_key: PublicKey,
 }
 
-/// `GET /v/{slug}` – club as HTML or AS2 JSON via content negotiation
-/// (spec §5.2 [Spec 3.2]). Also dispatches `GET /v/{slug}.ics` and
-/// `GET /v/{slug}.rss` to the feeds, because axum 0.7 route patterns cannot
-/// match segment suffixes. 404 unless the club is `active`.
+/// `GET /v/{slug}` – club as AS2 JSON or, for browsers, `303 See Other` to
+/// the web UI (spec §5.2 [Spec 3.2], ADR 0009: the backend serves no HTML).
+/// Also dispatches `GET /v/{slug}.ics` and `GET /v/{slug}.rss` to the feeds,
+/// because axum 0.7 route patterns cannot match segment suffixes.
+/// 404 unless the club is `active` (status table of §5.2 comes with AC-18).
 ///
 /// Spec: §5.2 URL scheme, §5.4 Outgoing objects – club
 pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -> Result<Response> {
@@ -94,7 +94,7 @@ pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -
         .await?
         .ok_or(Error::NotFound)?;
     if accepts_activity_json(&headers) {
-        let group = group_from_actor(&actor, &data)?;
+        let group = group_from_actor(&actor, &data.config)?;
         // @context per spec §5.4: AS2 plus the security context for publicKey.
         let context = serde_json::json!([
             "https://www.w3.org/ns/activitystreams",
@@ -102,17 +102,16 @@ pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -
         ]);
         crate::federation::json_response(&WithContext::new(group, context), ACTIVITY_JSON)
     } else {
-        Ok(templates::render(&templates::ClubTemplate {
-            domain: &data.config.domain,
-            actor: &actor,
-        }))
+        // ADR 0009: browsers get 303 to the web UI club page ([web] club).
+        // (In axum 0.7, `Redirect::to` is 303 See Other.)
+        Ok(Redirect::to(&data.config.web_club_url(&actor.slug)).into_response())
     }
 }
 
 /// Content negotiation per spec §5.2 [Spec 3.2]: AS2 JSON if the `Accept`
 /// header contains `application/activity+json` or the AS2 `ld+json` profile,
-/// otherwise HTML.
-fn accepts_activity_json(headers: &HeaderMap) -> bool {
+/// otherwise a browser request (303 to the web UI, ADR 0009).
+pub fn accepts_activity_json(headers: &HeaderMap) -> bool {
     let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
         return false;
     };
@@ -126,9 +125,9 @@ fn accepts_activity_json(headers: &HeaderMap) -> bool {
 /// `endpoints.sharedInbox` is `{base_url}/inbox` [Spec 7.1.3].
 ///
 /// Spec: §5.4 Outgoing objects – club, §5.2 URL scheme
-pub fn group_from_actor(actor: &Actor, data: &FedData) -> Result<Group> {
+pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result<Group> {
     let ap_id = actor_url(actor, "")?;
-    let shared_inbox = Url::parse(&format!("{}/inbox", data.config.base_url()))
+    let shared_inbox = Url::parse(&format!("{}/inbox", config.base_url()))
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid base_url: {err}")))?;
     let summary = if actor.summary.is_empty() {
         None

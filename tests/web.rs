@@ -1,4 +1,4 @@
-//! Scaffold tests: health endpoint, WebFinger stub, home page, static files
+//! Scaffold tests: health endpoint, WebFinger errors, headless-backend paths
 //! and endpoints not built yet.
 
 mod common;
@@ -52,35 +52,16 @@ async fn webfinger_for_unknown_club_returns_404() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-/// Spec: §5.2 `GET /`
+/// ADR 0009, §2.2 – the backend is headless and serves no HTML, static files
+/// or tile file; those paths belong to the web UI deployment and answer 404
+/// here.
 #[tokio::test]
-async fn home_page_contains_map() {
+async fn html_and_static_paths_return_404() {
     let app = common::app().await;
-    let response = app.get("/").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = common::body_string(response).await;
-    assert!(html.contains(r#"id="map""#));
-    assert!(html.contains("/static/vendor/maplibre-gl.js"));
-}
-
-/// Spec: §5.2 `/static/…`, ADR 0006
-#[tokio::test]
-async fn static_files_are_served() {
-    let app = common::app().await;
-    let response = app.get("/static/css/style.css").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/css");
-
-    let response = app.get("/static/doesnotexist.js").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-/// Spec: §5.2 `/tiles/saarland.pmtiles` – 404 without a tile file (ADR 0006)
-#[tokio::test]
-async fn missing_tile_file_returns_404() {
-    let app = common::app().await;
-    let response = app.get("/tiles/saarland.pmtiles").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for uri in ["/", "/static/css/style.css", "/tiles/saarland.pmtiles"] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
 }
 
 /// Endpoints from spec §5.2 that are not built yet answer 501 instead of 404,

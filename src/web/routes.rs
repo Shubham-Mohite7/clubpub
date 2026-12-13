@@ -1,11 +1,11 @@
-//! Router: all endpoints from spec §5.2.
+//! Router: all backend endpoints from spec §5.2 (headless, ADR 0009: no HTML
+//! routes; every other path on the domain belongs to the web UI, §5.7.4).
 //!
 //! Spec: §5.2 URL scheme
 
 use crate::error::{Error, Result};
 use crate::federation::{self, FedData};
 use crate::state::AppState;
-use crate::web::{assets, templates};
 use activitypub_federation::config::{FederationConfig, FederationMiddleware};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -45,10 +45,6 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         // Feeds and map
         .route("/termine.ics", get(events_ical))
         .route("/karte.geojson", get(map_geojson))
-        // Web interface
-        .route("/", get(index))
-        .route("/static/*path", get(assets::static_file))
-        .route("/tiles/saarland.pmtiles", get(assets::tiles))
         .layer(FederationMiddleware::new(federation))
         .layer(TraceLayer::new_for_http())
 }
@@ -59,15 +55,6 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
 pub async fn healthz(data: FedData) -> Result<&'static str> {
     crate::db::ping(&data.db).await?;
     Ok("ok")
-}
-
-/// `GET /` – home page with map and list.
-///
-/// Spec: §4 F-04, §5.2 URL scheme
-pub async fn index(data: FedData) -> Response {
-    templates::render(&templates::IndexTemplate {
-        domain: &data.config.domain,
-    })
 }
 
 /// `GET /karte.geojson` – active clubs and upcoming events as a GeoJSON

@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 
 /// File name of the SQLite database in the data directory.
 pub const DATABASE_FILE: &str = "clubpub.sqlite";
-/// File name of the tile file in the data directory (moved to the web UI
-/// deployment with ADR 0009; removed from the backend in the same step).
-pub const TILES_FILE: &str = "saarland.pmtiles";
 
 /// Instance configuration.
 ///
@@ -162,11 +159,6 @@ impl Config {
     /// Path of the SQLite database.
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE)
-    }
-
-    /// Path of the PMTiles file (until ADR 0009 moves it to the UI).
-    pub fn tiles_path(&self) -> PathBuf {
-        self.data_dir.join(TILES_FILE)
     }
 
     /// Base URL of the backend (`https://domain`, `http://domain` in debug

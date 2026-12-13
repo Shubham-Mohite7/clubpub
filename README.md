@@ -1,15 +1,18 @@
 # ClubPub
 
-**Clubs in the Fediverse** – an ActivityPub platform for clubs (German
-*Vereine*), starting in the Saarland.
+**Clubs in the Fediverse** – a headless ActivityPub **backend** for clubs
+(German *Vereine*), starting in the Saarland.
 
 Every club is an ActivityPub `Group` actor with its own inbox and outbox.
 Users of Mastodon, Mobilizon and other Fediverse services can follow clubs and
-see their events and announcements; a map shows all clubs and upcoming events
-in the region.
+see their events and announcements. The backend serves AS2, feeds (`.ics`,
+`.rss`, `.geojson`) and a JSON API; the **web interface is a separate project**
+(ADR 0009) that talks to the API – browsers opening an actor URL get a `303`
+redirect to it.
 
-> **Status:** scaffold. A health endpoint, the database schema and a WebFinger
-> stub exist; features are built following [`docs/tasks.md`](docs/tasks.md).
+> **Status:** scaffold. Health endpoint, database schema, WebFinger, NodeInfo
+> and the club actor endpoints exist; features are built following
+> [`docs/tasks.md`](docs/tasks.md).
 
 ## Goal
 
@@ -29,13 +32,13 @@ source of truth. Architecture decisions: [`docs/adr/`](docs/adr/).
 | Area | Choice |
 |---|---|
 | Language | Rust (edition 2021) |
-| Web | [axum](https://github.com/tokio-rs/axum) 0.7 |
+| Web | [axum](https://github.com/tokio-rs/axum) 0.7, library crate + binary (ADR 0009) |
 | ActivityPub | [activitypub_federation](https://github.com/LemmyNet/activitypub-federation-rust) 0.6 (Lemmy) |
 | Database | SQLite (WAL) via [sqlx](https://github.com/launchbadge/sqlx), migrations in `migrations/` |
 | Delivery | own persistent queue in SQLite with retries (ADR 0004) |
-| Templates | [askama](https://github.com/askama-rs/askama), server-side, no SPA |
-| Map | [MapLibre GL JS](https://maplibre.org/) + self-hosted [PMTiles](https://protomaps.com/) file for the Saarland |
-| Shipping | one static binary (musl), templates and static files embedded |
+| API | JSON under `/api/v1` with generated OpenAPI document (§5.10) |
+| Web UI | separate repository (ADR 0009): reference UI is static HTML/CSS/JS with [MapLibre GL JS](https://maplibre.org/) and a self-hosted [PMTiles](https://protomaps.com/) file for the Saarland |
+| Shipping | one static binary (musl), no embedded files |
 
 ## Quickstart
 
@@ -55,8 +58,8 @@ curl http://127.0.0.1:8080/healthz
 ```
 
 For local development against other instances set `debug = true` (allows
-federation over `http`). The map needs a tile file in the data directory, see
-[`static/tiles/README.md`](static/tiles/README.md).
+federation over `http`). The `[web]` section in the configuration points
+browser redirects and `url` fields of AS2 objects at your web UI.
 
 ### Development
 
@@ -81,9 +84,6 @@ cargo test --test acceptance -- --ignored
 Workflow: **spec first, then test, then code** – see [`CLAUDE.md`](CLAUDE.md).
 The repository language is English; the web interface is German (ADR 0008).
 
-MapLibre GL JS and pmtiles.js are versioned in `static/vendor/` and updated with
-`scripts/fetch-vendor.sh`.
-
 ### Docker
 
 ```bash
@@ -98,15 +98,26 @@ Inside the container, set `listen = "0.0.0.0:8080"` and `data_dir = "/data"`.
 
 ## Running behind Caddy
 
-TLS is handled by a reverse proxy (spec §5.7). Example `Caddyfile`:
+TLS is handled by a reverse proxy (spec §5.7). The proxy routes the backend
+paths to ClubPub and everything else to the web UI files (spec §5.7.4).
+Example `Caddyfile`:
 
 ```
 vereine.example {
-    reverse_proxy 127.0.0.1:8080
+    @backend path /healthz /.well-known/* /nodeinfo/* /api/* /inbox /relay /relay/* /v/* /e/* /n/* /karte.geojson /termine.ics /termine.rss
+    handle @backend {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle {
+        root * /srv/clubpub-web
+        try_files {path} {path}.html /index.html
+        file_server
+    }
 }
 ```
 
-A complete installation guide (target: under 15 minutes, AC-10) will follow.
+A complete installation guide (target: under 15 minutes, AC-10) will follow
+in `docs/install.md`.
 
 ## Licence
 

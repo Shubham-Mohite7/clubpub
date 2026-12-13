@@ -33,13 +33,13 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 
 Before the API slices (P6, P7), so new code is neutral from the start.
 
-- [ ] `[instance] language` (`en`, `de`), neutral defaults (`UTC`, no region/country/bbox), `postal_code_pattern` – §5.7.2, §5.14
-- [ ] Locale modules `en` and `de`: date/place line, status prefixes, category labels, RSS title dates; use them everywhere – §5.4.3, §5.9.5, §5.9.6
-- [ ] `contentMap` key and `inLanguage` from the instance language – §5.4.3, §5.4.4
-- [ ] Rename feed routes to `/map.geojson`, `/events.ics`, `/events.rss`; English `[web]` defaults; reserved slugs from `[web]` templates – §5.2, §5.3, §5.7.2
-- [ ] `legal_form` `registered`/`unregistered` (migration) – §5.3
-- [ ] `[legal] declaration_path` – §5.11.1 (with P7/P8)
-- [ ] Neutral `config.example.toml`; demo config sets the Saarland values explicitly – §5.14
+- [x] `[instance] language` (`en`, `de`; unknown = config error via `locale::Locale`), neutral defaults (`UTC`, no region/country/bbox), `postal_code_pattern` (validated regex at load) – §5.7.2, §5.14
+- [x] Locale modules `en` and `de` (`src/locale/`): date/place line, status prefixes, category labels, RSS title dates, built-in self-declaration; used everywhere – §5.4.3, §5.9.5, §5.9.6, §5.11.1
+- [x] `contentMap` key and `inLanguage` from the instance language; `addressRegion`/`addressCountry` only when configured – §5.4.3, §5.4.4, §5.14
+- [x] Feed routes renamed to `/map.geojson`, `/events.ics`, `/events.rss` (no aliases); English `[web]` defaults; `Config::reserved_slugs()` = §5.3 fixed list + first `[web]` path segments (enforced at registration, P7) – §5.2, §5.3, §5.7.2
+- [x] `legal_form` `registered`/`unregistered` – migration 6 (`20261217000000_revision6_legal_form.sql`, maps `ev`/`nev`, rebuilds the table, neutral `instance.default_timezone` default `'UTC'`) – §5.3, §5.14
+- [ ] `[legal] declaration_path` – §5.11.1 (with P7/P8; `[legal]` does not exist in the config yet – left open, locale fallback text is built in)
+- [x] Neutral `config.example.toml` (Saarland values as commented examples); `demo/config/clubpub.toml` sets `language = "de"`, `Europe/Berlin`, Saarland/DE, bbox, `postal_code_pattern` and the German `[web]` paths explicitly – §5.14
 
 ## 0. Scaffold and housekeeping
 

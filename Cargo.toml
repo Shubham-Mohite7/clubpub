@@ -42,3 +42,11 @@ tempfile = "3.27.0"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# RSA key generation and signing are very slow unoptimised; tests generate
+# many key pairs. Optimise only these crates in dev/test builds.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3

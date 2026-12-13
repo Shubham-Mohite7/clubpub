@@ -1,26 +1,26 @@
-# ClubPub – Beispielkonfiguration (Spec §5.7)
-# Kopieren nach config.toml und anpassen: cp config.example.toml config.toml
+# ClubPub – example configuration (spec §5.7)
+# Copy to config.toml and adjust: cp config.example.toml config.toml
 
-# Öffentlicher Hostname der Instanz, ohne Schema und Port.
-# Bestimmt Actor-IDs (https://<domain>/v/<slug>) und WebFinger-Adressen (acct:<slug>@<domain>).
+# Public host name of the instance, without scheme and port.
+# Determines actor IDs (https://<domain>/v/<slug>) and WebFinger addresses (acct:<slug>@<domain>).
 domain = "vereine.example"
 
-# Adresse, auf der ClubPub lauscht. TLS übernimmt ein Reverse Proxy (z. B. Caddy).
+# Address ClubPub listens on. TLS is handled by a reverse proxy (e.g. Caddy).
 listen = "127.0.0.1:8080"
 
-# Datenverzeichnis: enthält clubpub.sqlite und saarland.pmtiles.
+# Data directory: holds clubpub.sqlite and saarland.pmtiles.
 data_dir = "./data"
 
-# E-Mail-Adresse des Instanz-Admins.
+# Email address of the instance admin.
 admin_email = "admin@vereine.example"
 
-# Nur für die Entwicklung: erlaubt Föderation über http und mit localhost.
+# Development only: allows federation over http and with localhost.
 debug = false
 
-# Optional: SMTP für E-Mails (z. B. Freischaltung). Ohne diesen Abschnitt werden keine E-Mails versendet.
+# Optional: SMTP for email (e.g. approval notices). Without this section no email is sent.
 # [smtp]
 # host = "smtp.example.org"
 # port = 587
 # username = "clubpub@vereine.example"
-# password = "geheim"
+# password = "secret"
 # from = "ClubPub <clubpub@vereine.example>"

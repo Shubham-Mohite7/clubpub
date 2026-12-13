@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{# Spec: §4 F-04 Karte und Liste, §5.2 GET / #}
+{# Spec: §4 F-04 Map and list, §5.2 GET /. User-facing text is German (ADR 0008). #}
 
 {% block title %}Vereine im Saarland – ClubPub{% endblock %}
 
@@ -16,7 +16,7 @@
     <p>Folge Vereinen aus Mastodon, Mobilizon und anderen Fediverse-Diensten.</p>
   </section>
 
-  <!-- Filter nach Kategorie, Ort, Datum folgen mit F-04 (AK-07). -->
+  <!-- Filters by category, place, date follow with F-04 (AC-07). -->
   <div id="map" class="map" role="region" aria-label="Karte der Vereine und Termine"
        data-tiles="/tiles/saarland.pmtiles" data-geojson="/karte.geojson"></div>
 

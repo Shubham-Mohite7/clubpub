@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Holt MapLibre GL JS und pmtiles.js in festen Versionen aus der npm-Registry
-# nach static/vendor/ (Spec §2.2, §5.7: keine externen Skripte; ADR 0006).
-# Prüft die sha512-Integrität aus den Registry-Metadaten.
+# Fetches MapLibre GL JS and pmtiles.js at pinned versions from the npm registry
+# into static/vendor/ (spec §2.2, §5.7: no external scripts; ADR 0006).
+# Verifies the sha512 integrity from the registry metadata.
 set -euo pipefail
 
 MAPLIBRE_VERSION="5.24.1"
@@ -21,7 +21,7 @@ fetch() {
   curl -fsS "$tarball" -o "$work/$name.tgz"
   actual="sha512-$(openssl dgst -sha512 -binary "$work/$name.tgz" | base64 -w0)"
   if [ "$actual" != "$integrity" ]; then
-    echo "Integritätsprüfung fehlgeschlagen für $name@$version" >&2
+    echo "Integrity check failed for $name@$version" >&2
     exit 1
   fi
   mkdir -p "$work/$name"
@@ -36,11 +36,11 @@ cp "$work/maplibre-gl/package/dist/maplibre-gl.js" "$dest/maplibre-gl.js"
 cp "$work/maplibre-gl/package/dist/maplibre-gl.css" "$dest/maplibre-gl.css"
 cp "$work/maplibre-gl/package/LICENSE.txt" "$dest/LICENSE-maplibre-gl.txt"
 cp "$work/pmtiles/package/dist/pmtiles.js" "$dest/pmtiles.js"
-# Das npm-Paket von pmtiles enthält keine LICENSE-Datei.
+# The pmtiles npm package ships no LICENSE file.
 cat > "$dest/LICENSE-pmtiles.txt" <<NOTE
 pmtiles $PMTILES_VERSION (npm) – BSD-3-Clause
 Copyright (c) Protomaps LLC
-Volltext: https://github.com/protomaps/PMTiles/blob/main/LICENSE
+Full text: https://github.com/protomaps/PMTiles/blob/main/LICENSE
 NOTE
 
-echo "maplibre-gl $MAPLIBRE_VERSION und pmtiles $PMTILES_VERSION nach $dest kopiert."
+echo "Copied maplibre-gl $MAPLIBRE_VERSION and pmtiles $PMTILES_VERSION to $dest."

@@ -2,7 +2,7 @@
 name = "clubpub"
 version = "0.1.0"
 edition = "2021"
-description = "ActivityPub-Plattform für Vereine – jeder Verein ist ein Group-Actor im Fediverse"
+description = "ActivityPub platform for clubs – every club is a Group actor in the Fediverse"
 license = "AGPL-3.0-only"
 repository = "https://github.com/viberfasend/clubpub"
 readme = "README.md"

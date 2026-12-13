@@ -1,10 +1,10 @@
-// ClubPub – Karte mit MapLibre GL JS und selbst gehosteter PMTiles-Datei.
-// Spec: §2.2 Karte, §4 F-04, ADR 0006. Keine externen Ressourcen (Spec §5.7):
-// keine Schriften/Glyphen, daher vorerst keine Beschriftungen.
+// ClubPub – map with MapLibre GL JS and a self-hosted PMTiles file.
+// Spec: §2.2 Map, §4 F-04, ADR 0006. No external resources (spec §5.7):
+// no fonts/glyphs, hence no labels for now. UI text is German (ADR 0008).
 (function () {
   "use strict";
 
-  // Saarland, grob
+  // Saarland, roughly
   var BOUNDS = [[6.35, 49.1], [7.41, 49.64]];
 
   function init() {
@@ -20,7 +20,7 @@
 
     var tilesUrl = "pmtiles://" + location.origin + el.dataset.tiles;
 
-    // Minimaler Stil für ein Protomaps-Basemap-Schema (Layer: earth, water,
+    // Minimal style for a Protomaps basemap schema (layers: earth, water,
     // landuse, roads, boundaries).
     var style = {
       version: 8,
@@ -40,7 +40,7 @@
     var map = new maplibregl.Map({ container: el, style: style, bounds: BOUNDS });
     map.addControl(new maplibregl.NavigationControl(), "top-right");
 
-    // Vereine und Termine aus /karte.geojson (Spec §5.2, AK-07).
+    // Clubs and events from /karte.geojson (spec §5.2, AC-07).
     map.on("load", function () {
       fetch(el.dataset.geojson, { headers: { Accept: "application/geo+json" } })
         .then(function (res) { return res.ok ? res.json() : null; })
@@ -54,7 +54,7 @@
             paint: { "circle-radius": 6, "circle-color": "#005ea8", "circle-stroke-color": "#fff", "circle-stroke-width": 2 }
           });
         })
-        .catch(function () { /* Karte bleibt ohne Punkte */ });
+        .catch(function () { /* map stays without points */ });
     });
   }
 

@@ -18,6 +18,9 @@ the current spec (revision 3), `[x]` done.
       (`templates/`, `static/`, `web::assets`, `web::templates`, `askama`,
       `rust-embed`); they move to the web UI repository – ADR 0009, §2.2
 - [ ] Introduce a `domain` layer between API/federation and `db` – ADR 0009
+- [x] Migration 3: receive pipeline tables (`remote_actor`, `received_activity`,
+      `inbox_queue`, `domain_block`), `follower.inbox`/`shared_inbox`,
+      `delivery_job.activity_id`/`host` – §5.3
 - [~] Migration 2: actor part done (status values, new columns, nullable
       `private_key_pem`, `instance.default_timezone`, relay row created at
       startup); the remaining tables/columns of §5.3 revision 2 follow with
@@ -38,18 +41,20 @@ the current spec (revision 3), `[x]` done.
       unknown/pending/rejected; suspended → `403` without `Tombstone`
       (revision 3), deleted → `410` with `Tombstone` – §5.2 → **AC-18** (partly)
 - [x] Status table of §5.2 for all routes under `/v/{slug}` (actor, outbox,
-      followers, following, feeds; inbox `POST` still stub) – §5.2 → **AC-26** (partly)
+      followers, following, feeds, inbox `POST`) – §5.2 → **AC-26** (partly)
 - [x] WebFinger: `profile-page` link to the web UI, `self` link type exactly
       `application/activity+json`, `404` also for rejected/deleted – §5.2
 - [x] NodeInfo: `Content-Type: application/json` for the links document, FEP-2677
       relay link, `openRegistrations` from `[instance]` – §5.2 → **AC-11** (partly)
 - [x] Followers/following with `totalItems` only – §5.2
-- [ ] Receive pipeline steps 1–8 for club, shared and relay inbox – §5.5.4 → **AC-09**, **AC-14**
-- [ ] `received_activity`, `inbox_queue` and its worker – §5.5.4
-- [ ] `Follow` → `Accept` (embedded Follow), store follower; `Undo{Follow}` – §5.5.1 → **AC-01**, **AC-04**
+- [x] Receive pipeline steps 1–8 for club, shared and relay inbox – §5.5.4 → **AC-09**, **AC-14** (enabled)
+- [x] `received_activity`, `inbox_queue` and its worker (retries 1 min/5 min/15 min/1 h, then failed) – §5.5.4, ADR 0010
+- [x] `Follow` → `Accept` (embedded Follow), store follower; `Undo{Follow}` – §5.5.1 → **AC-01** follow part (enabled), **AC-04** open
 - [ ] Outbox pages with `Create{Event|Note}` – §5.4.5
-- [ ] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
-- [ ] `http_signature_compat(true)`, `signed_fetch_actor` = relay – §5.5.4
+- [x] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
+- [x] `http_signature_compat(true)`, `signed_fetch_actor` = relay, `UrlVerifier`
+      with the `domain_block` list – §5.5.4, §5.12 (full DNS-based SSRF protection
+      incl. rebinding is still open – TODO(§5.12) in `federation::verifier`)
 - [ ] `Update{Group}` on profile change, id `{actor id}#update-{unix_ms}` – §5.4.1, §5.4.5
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
@@ -61,9 +66,10 @@ the current spec (revision 3), `[x]` done.
 - [ ] Event state table, `409 invalid_state` – §5.11.3
 - [ ] Postponing with `previous_start_time` / `previousStartTime` – §5.4.3
 - [ ] Location rules: `bbox`, group-wise club fallback, `address_source`/`coordinates_source` – §5.11.6
-- [~] Delivery worker: jobs, sharedInbox bundling, classification, retry
-      schedule, claiming, cleanup – §5.6, ADR 0004 → **AC-15**
-- [ ] `host_health` (Q-03) – §5.6 → **AC-15**
+- [~] Delivery worker: jobs, classification, retry schedule, claiming,
+      cleanup – §5.6, ADR 0004 → **AC-15** (partly: sharedInbox bundling and
+      host health open)
+- [ ] `host_health` (Q-03) – §5.6 → **AC-15** (TODO(§5.6 host health) in `delivery::worker`)
 
 ### F-03 Announcements – §5.4.4
 
@@ -144,7 +150,7 @@ the current spec (revision 3), `[x]` done.
 
 | AC | Test in `tests/acceptance.rs` | Status |
 |---|---|---|
-| AC-01 | `ac01_mastodon_finds_club_via_webfinger_and_fetches_actor` (enabled); `ac01_mastodon_finds_club_via_search_and_can_follow` | partly |
+| AC-01 | `ac01_mastodon_finds_club_via_webfinger_and_fetches_actor` and `ac01_mastodon_finds_club_via_search_and_can_follow` | enabled (both tests) |
 | AC-02 | `ac02_new_event_appears_within_one_minute_with_date_and_place` | ignored |
 | AC-03 | `ac03_mobilizon_instance_follows_relay_and_lists_event` | ignored |
 | AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | ignored |
@@ -152,13 +158,13 @@ the current spec (revision 3), `[x]` done.
 | AC-06 | `ac06_updating_and_deleting_an_event_is_delivered` | ignored |
 | AC-07 | `ac07_map_shows_active_clubs_and_upcoming_events_filterable` | ignored |
 | AC-08 | `ac08_ical_feed_can_be_subscribed` | ignored |
-| AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | ignored |
+| AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | enabled |
 | AC-10 | `ac10_installation_in_under_15_minutes` | ignored (manual check) |
 | AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | ignored (NodeInfo/WebFinger discovery tested in tests/federation.rs; follow + backfill open) |
 | AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | ignored |
 | AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | ignored |
-| AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | ignored |
-| AC-15 | `ac15_delivery_retries_and_host_health` | ignored |
+| AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | enabled |
+| AC-15 | `ac15_delivery_retries_and_host_health` | ignored (classification/retry unit + integration tested; host health open) |
 | AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
 | AC-17 | `ac17_openapi_document_lists_implemented_routes` | ignored |
 | AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` (enabled); `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` (ignored) | partly |

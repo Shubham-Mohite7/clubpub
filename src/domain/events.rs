@@ -353,6 +353,7 @@ pub async fn create_event(data: &FedData, club: &Actor, input: &EventInput) -> D
         return Err(DomainError::Forbidden);
     }
     validate_fields(&data.config, input)?;
+    let (lat, lon) = validate_coordinates(&data.config, input.lat, input.lon)?;
     let name = input
         .name
         .clone()
@@ -379,8 +380,8 @@ pub async fn create_event(data: &FedData, club: &Actor, input: &EventInput) -> D
     .bind(input.street.clone().filter(|s| !s.is_empty()))
     .bind(input.postal_code.clone().filter(|s| !s.is_empty()))
     .bind(input.locality.clone().filter(|s| !s.is_empty()))
-    .bind(input.lat)
-    .bind(input.lon)
+    .bind(lat)
+    .bind(lon)
     .bind(&now)
     .fetch_one(&data.db)
     .await
@@ -399,7 +400,7 @@ async fn federate_create(data: &FedData, club: &Actor, event: &Event) -> DomainR
     let object_value =
         serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
     let create = crate::federation::activities::create_activity(club, &event_ap_id, &object_value);
-    crate::federation::activities::enqueue_activity(data, club, &create, club.id)
+    crate::federation::activities::enqueue_activity(data, club, &create, &[club.id])
         .await
         .map_err(DomainError::internal)?;
     // Relay Announce to the relay followers (§5.6).
@@ -413,7 +414,7 @@ async fn federate_create(data: &FedData, club: &Actor, event: &Event) -> DomainR
             &event.uuid,
             &event_ap_id,
         );
-        crate::federation::activities::enqueue_activity(data, &relay, &announce, relay.id)
+        crate::federation::activities::enqueue_activity(data, &relay, &announce, &[relay.id])
             .await
             .map_err(DomainError::internal)?;
     }
@@ -446,11 +447,11 @@ pub async fn update_event(
     let (start_time, end_time, all_day, timezone) =
         resolve_times(&data.config, Some(&event), input, false)?;
 
-    // Postponing: store the originally announced start once (§5.4.3).
-    let previous_start_time = if input.status.as_deref() == Some("postponed")
-        && input.start_local.is_some()
-        && event.previous_start_time.is_none()
-    {
+    // Postponing (§5.4.3): a new start of a published event stores the
+    // originally announced start once and sets the status `postponed`, unless
+    // the club explicitly sets `scheduled`.
+    let start_moved = start_time != event.start_time;
+    let previous_start_time = if start_moved && event.previous_start_time.is_none() {
         Some(event.start_time.clone())
     } else {
         event.previous_start_time.clone()
@@ -458,7 +459,11 @@ pub async fn update_event(
 
     let updated = next_updated(&event.updated);
     let sequence = event.sequence + 1;
-    let status = input.status.clone().unwrap_or_else(|| event.status.clone());
+    let status = match input.status.clone() {
+        Some(status) => status,
+        None if start_moved => "postponed".to_owned(),
+        None => event.status.clone(),
+    };
     let federate_after = add_seconds(&now_str(), coalesce_secs(data));
 
     let new_name = input.name.clone().unwrap_or_else(|| event.name.clone());
@@ -593,19 +598,56 @@ pub async fn delete_event(data: &FedData, club: &Actor, uuid: &str) -> DomainRes
 
     let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
     let delete = crate::federation::activities::delete_activity(club, &event_ap_id, &now);
-    // Club followers and relay followers (§5.6).
-    crate::federation::activities::enqueue_activity(data, club, &delete, club.id)
+    // Club followers and relay followers (§5.6), signed by the club, which is
+    // the activity's `actor` – a relay signature would be rejected.
+    let targets = federation_targets(data, club).await?;
+    crate::federation::activities::enqueue_activity(data, club, &delete, &targets)
         .await
         .map_err(DomainError::internal)?;
+    Ok(())
+}
+
+/// Maximum number of `Update{Event}` activities per event and hour (§5.11.3).
+pub const MAX_UPDATES_PER_HOUR: i64 = 10;
+
+/// Followers that receive `Update`/`Delete` of a club's event: the club's
+/// and the relay's (§5.6).
+///
+/// Spec: §5.6 Delivery (recipients)
+async fn federation_targets(data: &FedData, club: &Actor) -> DomainResult<Vec<i64>> {
+    let mut targets = vec![club.id];
     if let Some(relay) = crate::db::actors::find_actor_by_slug(&data.db, "relay")
         .await
         .map_err(DomainError::internal)?
     {
-        crate::federation::activities::enqueue_activity(data, &relay, &delete, relay.id)
-            .await
-            .map_err(DomainError::internal)?;
+        targets.push(relay.id);
     }
-    Ok(())
+    Ok(targets)
+}
+
+/// `None` if another `Update` may be sent now; otherwise the time of the next
+/// free slot: one hour after the oldest of the last 10 Updates of this event.
+///
+/// Spec: §5.11.3 (at most 10 per event per hour)
+async fn next_update_slot(data: &FedData, event_ap_id: &str) -> DomainResult<Option<String>> {
+    let hour_ago = add_seconds(&now_str(), -3600);
+    let recent: Vec<(String,)> = sqlx::query_as(
+        "SELECT MIN(created_at) FROM delivery_job
+         WHERE activity_id LIKE ? ESCAPE '\\' AND created_at > ?
+         GROUP BY activity_id ORDER BY MIN(created_at) ASC",
+    )
+    .bind(format!(
+        "{}#update-%",
+        event_ap_id.replace('%', "\\%").replace('_', "\\_")
+    ))
+    .bind(&hour_ago)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)?;
+    if (recent.len() as i64) < MAX_UPDATES_PER_HOUR {
+        return Ok(None);
+    }
+    Ok(Some(add_seconds(&recent[0].0, 3600)))
 }
 
 /// Sends one `Update{Event}` (id `{event id}#update-{sequence}`) per due event
@@ -625,6 +667,17 @@ pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
             _ => continue,
         };
         let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+        // At most 10 Updates per event per hour (§5.11.3): otherwise move
+        // `federate_after` to the next free slot; the last state is sent then.
+        if let Some(next_slot) = next_update_slot(data, &event_ap_id).await? {
+            sqlx::query("UPDATE event SET federate_after = ? WHERE uuid = ?")
+                .bind(&next_slot)
+                .bind(&event.uuid)
+                .execute(&data.db)
+                .await
+                .map_err(DomainError::internal)?;
+            continue;
+        }
         let object = event_object(&event, &club, &data.config).map_err(DomainError::internal)?;
         let object_value =
             serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
@@ -634,7 +687,8 @@ pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
             event.sequence,
             &object_value,
         );
-        crate::federation::activities::enqueue_activity(data, &club, &update, club.id)
+        let targets = federation_targets(data, &club).await?;
+        crate::federation::activities::enqueue_activity(data, &club, &update, &targets)
             .await
             .map_err(DomainError::internal)?;
         sqlx::query("UPDATE event SET federate_after = NULL WHERE uuid = ?")

@@ -420,18 +420,20 @@ fn activity_json(
     })
 }
 
-/// Enqueues one activity for the followers of `target_actor_id` (the club for
-/// Create/Update/Delete, the relay for Announce): targets bundled by
-/// `sharedInbox` [Spec 7.1.3], duplicates removed by URL, blocked domains
-/// skipped; one `delivery_job` per inbox with `activity_id` and `host`
-/// filled, signed by `signing_actor_id`. Returns the number of jobs.
+/// Enqueues one activity for the followers of all `target_actor_ids` (club
+/// followers for Create; club and relay followers for Update/Delete; relay
+/// followers for Announce): targets bundled by `sharedInbox` [Spec 7.1.3],
+/// duplicates removed by URL across all targets, blocked domains skipped;
+/// one `delivery_job` per inbox with `activity_id` and `host` filled, always
+/// signed by `signing_actor` – which must be the activity's `actor`, or
+/// receivers reject it. Returns the number of jobs.
 ///
 /// Spec: §5.6 Delivery (recipients), ADR 0004
 pub async fn enqueue_activity(
     data: &FedData,
     signing_actor: &Actor,
     activity: &serde_json::Value,
-    target_actor_id: i64,
+    target_actor_ids: &[i64],
 ) -> Result<usize> {
     use crate::db::blocks::domain_blocked;
     use crate::db::queue::{enqueue_delivery_job, list_follower_inboxes};
@@ -440,7 +442,10 @@ pub async fn enqueue_activity(
     let activity_id = activity["id"].as_str().unwrap_or_default().to_owned();
     let payload = serde_json::to_string(activity)
         .map_err(|err| Error::Internal(anyhow::anyhow!("serialize activity: {err}")))?;
-    let followers = list_follower_inboxes(&data.db, target_actor_id).await?;
+    let mut followers = Vec::new();
+    for target_actor_id in target_actor_ids {
+        followers.extend(list_follower_inboxes(&data.db, *target_actor_id).await?);
+    }
     // Bundle by sharedInbox, else personal inbox; dedup by URL; skip blocked.
     let mut targets: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();

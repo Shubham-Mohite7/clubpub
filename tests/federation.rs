@@ -2056,3 +2056,158 @@ async fn club_outbox_pages_create_events_newest_first() {
         assert_eq!(app.get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
     }
 }
+
+/// Review fixes of slice P2: `Update` and `Delete` of an event reach club
+/// and relay followers and are always signed by the club (the activity's
+/// `actor`); a moved start postpones the event; at most 10 `Update`s per
+/// event and hour.
+///
+/// Spec: §5.6 Delivery (recipients), §5.4.3 Postponing, §5.11.3
+#[tokio::test]
+async fn event_update_delete_recipients_postponing_and_hourly_cap() {
+    use clubpub::domain::events::{
+        create_event, delete_event, process_due_federation, update_event, EventInput,
+    };
+    use std::sync::atomic::Ordering;
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.state
+        .federation_coalesce_secs
+        .store(0, Ordering::Relaxed);
+    let db = &app.state.db;
+    let relay = clubpub::db::actors::find_actor_by_slug(db, "relay")
+        .await
+        .unwrap()
+        .expect("relay row");
+    for (local, remote, inbox) in [
+        (
+            club_id,
+            "http://mastodon.test/users/a",
+            "http://mastodon.test/users/a/inbox",
+        ),
+        (
+            relay.id,
+            "http://mobilizon.test/relay",
+            "http://mobilizon.test/relay/inbox",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+             VALUES (?, ?, ?, NULL, ?)",
+        )
+        .bind(local)
+        .bind(remote)
+        .bind(inbox)
+        .bind(format!("{remote}#follow"))
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Sommerfest".to_owned()),
+            start_local: Some("2027-06-12T14:00".to_owned()),
+            end_local: Some("2027-06-12T18:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create");
+    let event_id = format!("http://vereine.example/e/{}", event.uuid);
+
+    // A new start without an explicit status postpones the event.
+    let moved = update_event(
+        &data,
+        &club,
+        &event.uuid,
+        &EventInput {
+            start_local: Some("2027-06-19T14:00".to_owned()),
+            end_local: Some("2027-06-19T18:00".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("postpone");
+    assert_eq!(moved.status, "postponed");
+    assert_eq!(
+        moved.previous_start_time.as_deref(),
+        Some(event.start_time.as_str()),
+        "originally announced start kept"
+    );
+    assert_eq!(process_due_federation(&data).await.unwrap(), 1);
+
+    // Update jobs: club and relay followers, signed by the club.
+    let jobs: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT actor_id, inbox_url FROM delivery_job WHERE activity_id LIKE ? ORDER BY inbox_url",
+    )
+    .bind(format!("{event_id}#update-%"))
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs,
+        vec![
+            (club_id, "http://mastodon.test/users/a/inbox".to_owned()),
+            (club_id, "http://mobilizon.test/relay/inbox".to_owned()),
+        ]
+    );
+
+    // Hourly cap: 9 more Updates are sent, the 11th waits for a free slot.
+    for n in 0..10 {
+        update_event(
+            &data,
+            &club,
+            &event.uuid,
+            &EventInput {
+                name: Some(format!("Sommerfest {n}")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("edit");
+        let sent = process_due_federation(&data).await.unwrap();
+        assert_eq!(sent, if n < 9 { 1 } else { 0 }, "edit {n}");
+    }
+    let (federate_after,): (Option<String>,) =
+        sqlx::query_as("SELECT federate_after FROM event WHERE uuid = ?")
+            .bind(&event.uuid)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let federate_after = federate_after.expect("rescheduled, not dropped");
+    assert!(
+        federate_after > chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "next slot lies in the future: {federate_after}"
+    );
+
+    // Delete: club and relay followers, signed by the club.
+    delete_event(&data, &club, &event.uuid)
+        .await
+        .expect("delete");
+    let jobs: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT actor_id, inbox_url FROM delivery_job WHERE activity_id = ? ORDER BY inbox_url",
+    )
+    .bind(format!("{event_id}#delete"))
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs,
+        vec![
+            (club_id, "http://mastodon.test/users/a/inbox".to_owned()),
+            (club_id, "http://mobilizon.test/relay/inbox".to_owned()),
+        ]
+    );
+}

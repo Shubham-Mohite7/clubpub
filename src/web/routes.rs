@@ -7,9 +7,11 @@ use crate::error::Result;
 use crate::federation::{self, FedData};
 use crate::state::AppState;
 use activitypub_federation::config::{FederationConfig, FederationMiddleware};
+use axum::http::header;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 /// Builds the router with all routes from spec §5.2.
@@ -54,6 +56,16 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         .route("/karte.geojson", get(crate::feeds::geojson::map_geojson))
         .layer(FederationMiddleware::new(federation))
         .layer(TraceLayer::new_for_http())
+        // §5.12: security headers on every backend response. Added last, so
+        // the layer is outermost and also covers error responses.
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            axum::http::HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            axum::http::HeaderValue::from_static("no-referrer"),
+        ))
 }
 
 /// `GET /healthz` – `200 ok` if the database responds.

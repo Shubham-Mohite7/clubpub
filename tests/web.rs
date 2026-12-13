@@ -14,6 +14,34 @@ async fn healthz_returns_ok() {
     assert_eq!(common::body_string(response).await, "ok");
 }
 
+/// Spec: §5.12 – every backend response carries `X-Content-Type-Options:
+/// nosniff` and `Referrer-Policy: no-referrer` (also on error responses).
+#[tokio::test]
+async fn all_responses_carry_security_headers() {
+    use axum::http::header;
+    let app = common::app().await;
+    for uri in [
+        "/healthz",                                                    // 200
+        "/.well-known/webfinger?resource=acct:nobody@vereine.example", // 404
+        "/v/doesnotexist",                                             // 404
+    ] {
+        let response = app.get(uri).await;
+        assert_eq!(
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff",
+            "{uri}"
+        );
+        assert_eq!(
+            response.headers().get(header::REFERRER_POLICY).unwrap(),
+            "no-referrer",
+            "{uri}"
+        );
+    }
+}
+
 /// Spec: §5.2 WebFinger [Conv] – missing parameter (RFC 7033 §4.2)
 #[tokio::test]
 async fn webfinger_without_resource_returns_400() {

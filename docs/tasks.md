@@ -22,22 +22,23 @@ the current spec (revision 3), `[x]` done.
       `private_key_pem`, `instance.default_timezone`, relay row created at
       startup); the remaining tables/columns of §5.3 revision 2 follow with
       their features – §5.3
-- [ ] Startup order: `domain` guard against the instance row, pre-migration
-      backup, migrations, instance row sync from `[instance]` – §5.3, §5.7.1, §5.7.5 → **AC-30**
+- [x] Startup order: `domain` guard against the instance row, pre-migration
+      backup (`pre-migrate-{last_migration}-{ts}.sqlite`, mode 0600),
+      migrations, instance row sync from `[instance]` (`db::startup`) – §5.3, §5.7.1, §5.7.5 → **AC-30**
 
 ## 1. MVP features (§4)
 
 ### F-01 Club as Group actor, followable from Mastodon and Mobilizon – §5.2, §5.4.1, §5.5
 
-- [~] Group object per §5.4.1 – revision 3: `location` also for address-only
-      clubs, `name` = address line, `address` as `PostalAddress`; `@context`
-      gains `sensitive` and `webfinger` – §5.4.1
+- [x] Group object per §5.4.1 incl. revision 3: `location` for coordinates
+      or address (`name` = address line, `address` as `PostalAddress` with
+      region/country), `@context` with `sensitive` and `webfinger` – §5.4.1
 - [x] RSA 2048 key pair on actor creation (`db::actors::insert_club`) – §5.3
-- [~] `GET /v/{slug}`: `303` to `[web] club` for browsers; `404` for
-      unknown/pending/rejected; **revision 3:** suspended → `403` without
-      `Tombstone` (deleted stays `410`) – §5.2 → **AC-18** (partly), **AC-26**
-- [ ] Status table of §5.2 for all routes under `/v/{slug}` (outbox,
-      followers, following, inbox, feeds) – §5.2
+- [x] `GET /v/{slug}`: `303` to `[web] club` for browsers; `404` for
+      unknown/pending/rejected; suspended → `403` without `Tombstone`
+      (revision 3), deleted → `410` with `Tombstone` – §5.2 → **AC-18** (partly)
+- [x] Status table of §5.2 for all routes under `/v/{slug}` (actor, outbox,
+      followers, following, feeds; inbox `POST` still stub) – §5.2 → **AC-26** (partly)
 - [x] WebFinger: `profile-page` link to the web UI, `self` link type exactly
       `application/activity+json`, `404` also for rejected/deleted – §5.2
 - [x] NodeInfo: `Content-Type: application/json` for the links document, FEP-2677
@@ -125,9 +126,9 @@ the current spec (revision 3), `[x]` done.
 
 ## 2. Operations and security – §5.7, §5.12, §5.13
 
-- [~] Configuration: `[instance]` and `[web]` done; **revision 3:** `[instance]
-      description`, `bbox`; `[web] login`, `forgot_password`, `admin_club`,
-      `admin_reports`; `[web] base_url` must equal `{base_url}` exactly;
+- [~] Configuration: `[instance]` (incl. `description`, `bbox`) and `[web]`
+      (incl. `login`, `forgot_password`, `admin_club`, `admin_reports`,
+      `base_url` = `{base_url}` exactly, `{id}` template) done;
       `[legal]` (incl. `terms_path`), `[limits]`, `[backup]` still open – §5.7.2
 - [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
 - [ ] Graceful shutdown with workers – §5.7.1
@@ -168,11 +169,11 @@ the current spec (revision 3), `[x]` done.
 | AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` | ignored |
 | AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | ignored |
 | AC-25 | `ac25_content_is_sanitized_and_limited` | ignored |
-| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | ignored |
+| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | ignored (status table tested in tests/federation.rs; moderation open) |
 | AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | ignored |
 | AC-28 | `ac28_domain_block_and_audit_log` | ignored |
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
-| AC-30 | `ac30_startup_backup_and_domain_guard` | ignored |
+| AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
 | AC-31 | `ac31_mail_triggers_send_one_mail_each` | ignored |
 
 ## Phase 2 and 3

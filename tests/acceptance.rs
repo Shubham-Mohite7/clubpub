@@ -1614,16 +1614,84 @@ async fn ac18_browser_requests_to_v_slug_are_redirected_to_web_ui() {
     );
 }
 
-/// AC-18 for `/e/{uuid}` and `/n/{uuid}` – those routes are not built yet.
+/// AC-18 for `/e/{uuid}` and `/n/{uuid}`: a browser request (no AS2 `Accept`)
+/// gets `303 See Other` to the configured `[web]` event/note URLs.
 ///
-/// Spec: §5.8 AC-18, §5.2
+/// Spec: §5.8 AC-18, §5.2 content negotiation, ADR 0009
 #[tokio::test]
-#[ignore = "spec §5.8 AC-18 – /e/{uuid} and /n/{uuid} not built yet (F-02, F-03)"]
 async fn ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui() {
-    todo!(
-        "GET /e/{{uuid}} and /n/{{uuid}} without AS2 Accept → 303 to the [web] \
-         event/note templates (§5.2)"
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_event(
+        club,
+        "6f1d2c3e-0000-4000-8000-000000000001",
+        "Kinderturnen",
+        "2027-01-15T16:00:00Z",
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO note (uuid, actor_id, content) VALUES ('8a2b3c4d-0000-4000-8000-000000000002', ?, 'Hallo!')",
+    )
+    .bind(club)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+
+    // Browser default (no Accept header) → 303 to the [web] templates.
+    let response = app.get("/e/6f1d2c3e-0000-4000-8000-000000000001").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "https://vereine.example/termin/6f1d2c3e-0000-4000-8000-000000000001"
     );
+    let response = app.get("/n/8a2b3c4d-0000-4000-8000-000000000002").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "https://vereine.example/mitteilung/8a2b3c4d-0000-4000-8000-000000000002"
+    );
+
+    // Explicit HTML Accept is a browser request too.
+    let response = app
+        .request(
+            Request::get("/e/6f1d2c3e-0000-4000-8000-000000000001")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "https://vereine.example/termin/6f1d2c3e-0000-4000-8000-000000000001"
+    );
+
+    // AS2 Accept still serves the object, not the redirect (§5.2).
+    let response = app
+        .request(
+            Request::get("/e/6f1d2c3e-0000-4000-8000-000000000001")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let response = app
+        .request(
+            Request::get("/n/8a2b3c4d-0000-4000-8000-000000000002")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(common::body_json(response).await["type"], "Note");
 }
 
 /// AC-19: Registration creates an invisible pending club; verification notifies the admin; approval activates; rejection sets rejected.

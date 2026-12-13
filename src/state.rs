@@ -3,20 +3,40 @@
 
 use crate::config::Config;
 use sqlx::SqlitePool;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Default poll interval of the background workers: 5 s.
+///
+/// Spec: §5.5.4 step 8 (inbound worker polls every 5 s), §5.6 (delivery)
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Application state (cheap to clone).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
     pub db: SqlitePool,
+    /// Poll interval of the inbound worker in milliseconds (default 5000).
+    /// Shared via `Arc`, so tests can lower it on their copy of the state
+    /// and the spawned workers see the change – not part of the user config.
+    ///
+    /// Spec: §5.5.4 step 8
+    pub inbox_poll_ms: Arc<AtomicU64>,
+    /// Poll interval of the delivery worker in milliseconds (default 5000).
+    ///
+    /// Spec: §5.6 Delivery
+    pub delivery_poll_ms: Arc<AtomicU64>,
 }
 
 impl AppState {
     pub fn new(config: Config, db: SqlitePool) -> Self {
+        let default_ms = DEFAULT_POLL_INTERVAL.as_millis() as u64;
         Self {
             config: Arc::new(config),
             db,
+            inbox_poll_ms: Arc::new(AtomicU64::new(default_ms)),
+            delivery_poll_ms: Arc::new(AtomicU64::new(default_ms)),
         }
     }
 }

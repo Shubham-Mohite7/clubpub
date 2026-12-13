@@ -1184,3 +1184,322 @@ async fn club_inbox_applies_status_table_before_signature() {
         assert_eq!(response.status(), expected, "{slug}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Inbound worker (spec §5.5.4 step 8, ADR 0010): Follow → follower +
+// Accept job, Undo → delete, Update → remote_actor, Delete → purge,
+// everything else discarded; failures retried per schedule.
+// ---------------------------------------------------------------------------
+
+/// Runs one inbound worker pass over the due queue entries.
+async fn process_once(app: &common::TestApp) {
+    let data = app.federation.to_request_data();
+    clubpub::federation::activities::process_pending(&data)
+        .await
+        .expect("process_pending");
+}
+
+async fn post_signed(
+    app: &common::TestApp,
+    fake: &common::fake::FakeRemote,
+    path: &str,
+    body: &str,
+) -> StatusCode {
+    let key_id = format!("{}#main-key", fake.actor_id);
+    app.request(common::fake::signed_post(
+        path,
+        DOMAIN,
+        body.as_bytes(),
+        &fake.keypair.private_key,
+        &key_id,
+    ))
+    .await
+    .status()
+}
+
+/// Spec: §5.5.1 Follow, §5.5.4 step 8 – a signed Follow to a club (and to the
+/// relay) is stored as `follower` with the inboxes, answered with an
+/// `Accept{object: embedded Follow}` delivery job to the personal inbox, and
+/// the queue entry is marked `done`.
+#[tokio::test]
+async fn inbound_worker_follow_creates_follower_and_accept_job() {
+    use clubpub::db::models::{DeliveryJob, Follower};
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+
+    // Follow the club and the relay.
+    let body = follow_json(&fake, DEBUG_CLUB, 1);
+    assert_eq!(
+        post_signed(&app, &fake, "/v/tv-musterdorf/inbox", &body).await,
+        StatusCode::ACCEPTED
+    );
+    let relay_ap = "http://vereine.example/relay";
+    let body = follow_json(&fake, relay_ap, 2);
+    assert_eq!(
+        post_signed(&app, &fake, "/relay/inbox", &body).await,
+        StatusCode::ACCEPTED
+    );
+
+    process_once(&app).await;
+
+    let follower = sqlx::query_as::<_, Follower>(
+        "SELECT * FROM follower WHERE local_actor_id = ? AND remote_actor_id = ?",
+    )
+    .bind(club_id)
+    .bind(&fake.actor_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(follower.inbox.as_deref(), Some(fake.inbox_url.as_str()));
+    assert_eq!(
+        follower.shared_inbox.as_deref(),
+        Some(fake.shared_inbox_url.as_str())
+    );
+    assert_eq!(
+        follower.follow_activity_id,
+        format!("{}/activities/follow/1", fake.base_url)
+    );
+
+    // Relay follower too.
+    let (relay_followers,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM follower f JOIN actor a ON a.id = f.local_actor_id WHERE a.slug = 'relay' AND f.remote_actor_id = ?")
+            .bind(&fake.actor_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(relay_followers, 1);
+
+    // One Accept delivery job per follow, to the personal inbox, signed by
+    // the local actor, with the embedded Follow as object.
+    let jobs = sqlx::query_as::<_, DeliveryJob>("SELECT * FROM delivery_job ORDER BY id")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 2);
+    let job = &jobs[0];
+    assert_eq!(job.actor_id, club_id);
+    assert_eq!(job.inbox_url, fake.inbox_url);
+    assert_eq!(job.host.as_deref(), Some("localhost"));
+    let accept_id = job.activity_id.clone().expect("activity_id");
+    assert!(accept_id.starts_with("http://vereine.example/v/tv-musterdorf#accept-"));
+    let payload: serde_json::Value = serde_json::from_str(&job.payload).unwrap();
+    assert_eq!(payload["type"], "Accept");
+    assert_eq!(payload["actor"], DEBUG_CLUB);
+    assert_eq!(payload["object"]["type"], "Follow");
+    assert_eq!(
+        payload["object"]["id"],
+        format!("{}/activities/follow/1", fake.base_url)
+    );
+    assert_eq!(payload["to"], serde_json::json!([fake.actor_id]));
+
+    // Queue entries done.
+    let (pending,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM inbox_queue WHERE status != 'done'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(pending, 0);
+}
+
+/// Spec: §5.5.1 Undo{Follow} – the follower row is deleted.
+#[tokio::test]
+async fn inbound_worker_undo_removes_follower() {
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+
+    let body = follow_json(&fake, DEBUG_CLUB, 1);
+    assert_eq!(
+        post_signed(&app, &fake, "/v/tv-musterdorf/inbox", &body).await,
+        StatusCode::ACCEPTED
+    );
+    process_once(&app).await;
+
+    let undo = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/activities/undo/1", fake.base_url),
+        "type": "Undo",
+        "actor": fake.actor_id,
+        "object": serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+    })
+    .to_string();
+    assert_eq!(
+        post_signed(&app, &fake, "/v/tv-musterdorf/inbox", &undo).await,
+        StatusCode::ACCEPTED
+    );
+    process_once(&app).await;
+
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM follower WHERE local_actor_id = ?")
+        .bind(club_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+/// Spec: §5.5.1 Update/Delete of a remote actor – `Update` updates the known
+/// `remote_actor`, self-`Delete` purges its follower rows and its row.
+#[tokio::test]
+async fn inbound_worker_update_and_delete_remote_actor() {
+    let app = common::debug_app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+
+    // Populate remote_actor + follower via a Follow.
+    let body = follow_json(&fake, DEBUG_CLUB, 1);
+    assert_eq!(
+        post_signed(&app, &fake, "/inbox", &body).await,
+        StatusCode::ACCEPTED
+    );
+    process_once(&app).await;
+
+    // Update with embedded actor JSON (name changed).
+    let actor_json = serde_json::json!({
+        "id": fake.actor_id,
+        "type": "Person",
+        "preferredUsername": "alice",
+        "name": "Alice Changed",
+        "inbox": fake.inbox_url,
+        "publicKey": {
+            "id": format!("{}#main-key", fake.actor_id),
+            "owner": fake.actor_id,
+            "publicKeyPem": fake.keypair.public_key,
+        },
+    });
+    let update = serde_json::json!({
+        "id": format!("{}/activities/update/1", fake.base_url),
+        "type": "Update",
+        "actor": fake.actor_id,
+        "object": actor_json,
+    })
+    .to_string();
+    assert_eq!(
+        post_signed(&app, &fake, "/inbox", &update).await,
+        StatusCode::ACCEPTED
+    );
+    process_once(&app).await;
+    let (name,): (Option<String>,) = sqlx::query_as("SELECT name FROM remote_actor WHERE id = ?")
+        .bind(&fake.actor_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Alice Changed"));
+
+    // Self-Delete purges follower + remote_actor.
+    let delete = serde_json::json!({
+        "id": format!("{}/activities/delete/1", fake.base_url),
+        "type": "Delete",
+        "actor": fake.actor_id,
+        "object": fake.actor_id,
+    })
+    .to_string();
+    assert_eq!(
+        post_signed(&app, &fake, "/inbox", &delete).await,
+        StatusCode::ACCEPTED
+    );
+    process_once(&app).await;
+    let (remote,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM remote_actor WHERE id = ?")
+        .bind(&fake.actor_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let (followers,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM follower WHERE remote_actor_id = ?")
+            .bind(&fake.actor_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(remote, 0);
+    assert_eq!(followers, 0);
+}
+
+/// Spec: §5.5.1 – anything else is discarded (queue entry done, no side
+/// effects); a failing handler is retried, not failed immediately.
+#[tokio::test]
+async fn inbound_worker_discards_unknown_and_retries_failures() {
+    let app = common::debug_app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+
+    // Announce → discarded, queue done.
+    let announce = serde_json::json!({
+        "id": format!("{}/activities/announce/1", fake.base_url),
+        "type": "Announce",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/e/some-uuid",
+    })
+    .to_string();
+    assert_eq!(
+        post_signed(&app, &fake, "/inbox", &announce).await,
+        StatusCode::ACCEPTED
+    );
+
+    // Follow whose actor is NOT in remote_actor and not fetchable with a valid
+    // signature → handler error → retry scheduled (attempts 1, still
+    // pending, next_attempt_at ≈ now + 60 s).
+    let other_keys =
+        activitypub_federation::http_signatures::generate_actor_keypair().expect("keypair");
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let body = follow_json(&fake, DEBUG_CLUB, 99);
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            DOMAIN,
+            body.as_bytes(),
+            &other_keys.private_key,
+            &key_id,
+        ))
+        .await;
+    // Wrong key → 401 at receive, never queued. So craft a queued entry
+    // directly instead: handler fails because remote_actor is missing.
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // Actor carol is unknown to remote_actor → the Follow handler fails →
+    // retry scheduled (attempts 1, still pending).
+    let carol = format!("{}/users/carol", fake.base_url);
+    sqlx::query("INSERT INTO inbox_queue (activity_json) VALUES (?)")
+        .bind(
+            serde_json::json!({
+                "id": format!("{}/activities/follow/100", fake.base_url),
+                "type": "Follow",
+                "actor": carol,
+                "object": DEBUG_CLUB,
+            })
+            .to_string(),
+        )
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    process_once(&app).await;
+    let (status, attempts): (String, i64) = sqlx::query_as(
+        "SELECT status, attempts FROM inbox_queue WHERE activity_json LIKE '%follow/100%'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(status, "pending");
+    assert_eq!(attempts, 1, "first failure schedules a retry");
+    let (next,): (String,) = sqlx::query_as(
+        "SELECT next_attempt_at FROM inbox_queue WHERE activity_json LIKE '%follow/100%'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    assert!(next > now, "next_attempt_at in the future: {next} vs {now}");
+
+    // The Announce entry is done.
+    let (done,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_queue WHERE status = 'done'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(done, 1);
+}

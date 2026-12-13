@@ -39,6 +39,7 @@ pub struct RemoteActorJson {
 
 /// `endpoints` of an actor, only `sharedInbox` is used [Spec 7.1.3].
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EndpointsJson {
     #[serde(default)]
     pub shared_inbox: Option<Url>,

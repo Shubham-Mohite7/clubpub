@@ -23,8 +23,10 @@ async fn main() -> anyhow::Result<()> {
 
     let app = clubpub::build(config).await?;
 
-    // Spec: §5.6 Delivery – own, persistent queue (ADR 0004).
-    let worker = tokio::spawn(delivery::worker::run(app.federation.clone()));
+    // Spec: §5.5.4 step 8 (inbound queue, ADR 0010) and §5.6 Delivery –
+    // own, persistent queues (ADR 0004).
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(delivery::worker::run(app.federation.clone()));
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -34,7 +36,8 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
-    worker.abort();
+    inbox_worker.abort();
+    delivery_worker.abort();
     Ok(())
 }
 

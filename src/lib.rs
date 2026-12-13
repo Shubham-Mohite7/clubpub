@@ -30,13 +30,14 @@ pub struct App {
     pub federation: FederationConfig<AppState>,
 }
 
-/// Builds the application: open the database, run migrations, configure
-/// federation, create the router.
+/// Builds the application: open the database, run migrations, create the
+/// relay actor if missing, configure federation, create the router.
 ///
-/// Spec: §5.7 Operations
+/// Spec: §5.7 Operations, §5.3 Keys (relay row on first start)
 pub async fn build(config: Config) -> anyhow::Result<App> {
     let pool = db::connect(&config.database_path()).await?;
     db::migrate(&pool).await?;
+    db::actors::ensure_relay(&pool, &config).await?;
     let state = AppState::new(config, pool);
     let federation = federation::config(state).await?;
     let router = web::routes::router(federation.clone());

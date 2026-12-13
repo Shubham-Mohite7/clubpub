@@ -14,12 +14,13 @@ pub struct Instance {
     pub domain: String,
     pub name: String,
     pub description: String,
+    pub default_timezone: String,
     pub created_at: String,
 }
 
 /// Local actor: club (`group`) or relay (`relay`).
 ///
-/// Spec: §5.3 `actor`, §5.4 Outgoing objects
+/// Spec: §5.3 `actor` (revision 2), §5.4 Outgoing objects
 #[derive(Debug, Clone, FromRow)]
 pub struct Actor {
     pub id: i64,
@@ -29,7 +30,9 @@ pub struct Actor {
     pub name: String,
     pub summary: String,
     pub category: Option<String>,
+    pub legal_form: Option<String>,
     pub register_nr: Option<String>,
+    pub register_court: Option<String>,
     pub website: Option<String>,
     pub street: Option<String>,
     pub postal_code: Option<String>,
@@ -38,7 +41,11 @@ pub struct Actor {
     pub lon: Option<f64>,
     pub osm_ref: Option<String>,
     pub status: String,
-    pub private_key_pem: String,
+    pub status_reason: Option<String>,
+    pub approved_at: Option<String>,
+    pub discoverable: bool,
+    /// NULL after the deletion has been delivered (§5.3).
+    pub private_key_pem: Option<String>,
     pub public_key_pem: String,
     pub created_at: String,
     pub updated_at: String,

@@ -16,6 +16,10 @@ pub struct NewClub<'a> {
     pub status: &'a str,
     pub summary: Option<&'a str>,
     pub category: Option<&'a str>,
+    pub legal_form: Option<&'a str>,
+    pub register_nr: Option<&'a str>,
+    pub register_court: Option<&'a str>,
+    pub website: Option<&'a str>,
     pub street: Option<&'a str>,
     pub postal_code: Option<&'a str>,
     pub locality: Option<&'a str>,
@@ -38,8 +42,8 @@ pub async fn insert_club(
     let ap_id = format!("{}/v/{}", config.base_url(), club.slug);
     sqlx::query_as::<_, Actor>(
         "INSERT INTO actor
-            (kind, slug, ap_id, name, summary, category, street, postal_code, locality, lat, lon, status, private_key_pem, public_key_pem)
-         VALUES ('group', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (kind, slug, ap_id, name, summary, category, legal_form, register_nr, register_court, website, street, postal_code, locality, lat, lon, status, private_key_pem, public_key_pem)
+         VALUES ('group', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING *",
     )
     .bind(club.slug)
@@ -47,6 +51,10 @@ pub async fn insert_club(
     .bind(club.name)
     .bind(club.summary.unwrap_or(""))
     .bind(club.category)
+    .bind(club.legal_form)
+    .bind(club.register_nr)
+    .bind(club.register_court)
+    .bind(club.website)
     .bind(club.street)
     .bind(club.postal_code)
     .bind(club.locality)
@@ -59,10 +67,23 @@ pub async fn insert_club(
     .await
 }
 
-/// Finds an actor by slug if it is `active` (club or relay); `None` for
-/// unknown, pending or suspended actors.
+/// Finds an actor by slug regardless of status.
 ///
-/// Spec: §5.2 (`GET /v/{slug}`, WebFinger), §5.3 `actor.status`
+/// Spec: §5.2 (`GET /v/{slug}` status table), §5.3 `actor`
+pub async fn find_actor_by_slug(
+    pool: &SqlitePool,
+    slug: &str,
+) -> Result<Option<Actor>, sqlx::Error> {
+    sqlx::query_as::<_, Actor>("SELECT * FROM actor WHERE slug = ?")
+        .bind(slug)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Finds an actor by slug if it is `active` (club or relay); `None` for
+/// unknown, pending, suspended, rejected or deleted actors.
+///
+/// Spec: §5.2 (WebFinger, NodeInfo), §5.3 `actor.status`
 pub async fn find_active_actor_by_slug(
     pool: &SqlitePool,
     slug: &str,
@@ -71,6 +92,32 @@ pub async fn find_active_actor_by_slug(
         .bind(slug)
         .fetch_optional(pool)
         .await
+}
+
+/// Ensures the relay actor row exists (`kind = 'relay'`, slug `relay`,
+/// status `active`, freshly generated key pair); creates it on first start
+/// if missing, because key generation needs code.
+///
+/// Spec: §5.3 Keys ("The relay row is created by migration or on first
+/// start"), §5.4.2 Relay
+pub async fn ensure_relay(pool: &SqlitePool, config: &Config) -> crate::error::Result<Actor> {
+    if let Some(actor) = find_actor_by_slug(pool, "relay").await? {
+        return Ok(actor);
+    }
+    let keys = crate::federation::actors::generate_keypair()?;
+    let ap_id = format!("{}/relay", config.base_url());
+    let actor = sqlx::query_as::<_, Actor>(
+        "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem)
+         VALUES ('relay', 'relay', ?, ?, 'active', ?, ?)
+         RETURNING *",
+    )
+    .bind(&ap_id)
+    .bind(&config.instance.name)
+    .bind(&keys.private_key)
+    .bind(&keys.public_key)
+    .fetch_one(pool)
+    .await?;
+    Ok(actor)
 }
 
 /// Number of followers of a local actor (for `totalItems`).
@@ -136,6 +183,10 @@ mod tests {
             status,
             summary: None,
             category: None,
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
             street: None,
             postal_code: None,
             locality: None,
@@ -164,7 +215,7 @@ mod tests {
         assert_eq!(actor.slug, "tv-musterdorf");
         assert_eq!(actor.ap_id, "https://vereine.example/v/tv-musterdorf");
         assert_eq!(actor.status, "active");
-        assert_eq!(actor.private_key_pem, "PRIVATE");
+        assert_eq!(actor.private_key_pem.as_deref(), Some("PRIVATE"));
         assert_eq!(actor.public_key_pem, "PUBLIC");
         assert_eq!(actor.lat, Some(49.23));
 

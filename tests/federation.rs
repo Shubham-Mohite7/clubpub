@@ -8,19 +8,8 @@ use common::DOMAIN;
 
 const ACTIVITY_JSON: &str = "application/activity+json";
 
-/// Inserts the relay actor (`kind = 'relay'`, slug `relay`) directly.
-///
-/// Spec: §5.2 `/relay`, §5.3 `actor`
-async fn insert_relay(app: &common::TestApp) {
-    sqlx::query(
-        "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem)
-         VALUES ('relay', 'relay', ?, 'ClubPub Relay', 'active', 'PRIVATE', 'PUBLIC')",
-    )
-    .bind(format!("https://{DOMAIN}/relay"))
-    .execute(&app.state.db)
-    .await
-    .expect("insert relay");
-}
+// The relay actor (`kind = 'relay'`, slug `relay`) is created at startup by
+// `db::actors::ensure_relay` (spec §5.3).
 
 /// Spec: §5.2 WebFinger [Conv] – JRD (`application/jrd+json`) with `subject`
 /// and a `self` link of type `application/activity+json` for an active club.
@@ -74,7 +63,6 @@ async fn webfinger_returns_404_for_pending_and_suspended_club() {
 #[tokio::test]
 async fn webfinger_resolves_relay_actor() {
     let app = common::app().await;
-    insert_relay(&app).await;
 
     let response = app
         .get("/.well-known/webfinger?resource=acct:relay@vereine.example")
@@ -366,6 +354,10 @@ async fn actor_without_coordinates_has_no_location() {
         status: "active",
         summary: None,
         category: None,
+        legal_form: None,
+        register_nr: None,
+        register_court: None,
+        website: None,
         street: None,
         postal_code: None,
         locality: None,

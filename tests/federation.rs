@@ -2915,3 +2915,380 @@ async fn club_profile_update_validation_and_update_group_federation() {
         assert!(seen.insert(id), "duplicate Update{{Group}} id {id}");
     }
 }
+
+/// Inserts an event with full control over fields.
+struct EvFull<'a> {
+    uuid: &'a str,
+    name: &'a str,
+    start: &'a str,
+    end: Option<&'a str>,
+    status: &'a str,
+    category: Option<&'a str>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    locality: Option<&'a str>,
+}
+
+async fn insert_event_full(app: &common::TestApp, club_id: i64, ev: EvFull<'_>) {
+    sqlx::query(
+        "INSERT INTO event (uuid, actor_id, name, start_time, end_time, status, category, lat, lon, locality, location_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Turnhalle')",
+    )
+    .bind(ev.uuid)
+    .bind(club_id)
+    .bind(ev.name)
+    .bind(ev.start)
+    .bind(ev.end)
+    .bind(ev.status)
+    .bind(ev.category)
+    .bind(ev.lat)
+    .bind(ev.lon)
+    .bind(ev.locality)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+/// Spec: §5.9.3, §5.9.1, §5.9.2 – `/karte.geojson`: FeatureCollection of
+/// Point features; active clubs with coordinates and events within the
+/// default window (today..today+90 d); cancelled excluded, postponed
+/// included with status; events without own coordinates fall back to the
+/// club's (`coordinates_source`), events/clubs without any coordinates
+/// omitted; category/place/date filters; limit; ETag + 304; 400 on bad
+/// parameters.
+#[tokio::test]
+async fn geojson_map_clubs_and_events_with_filters_etag() {
+    let app = common::app().await;
+    let club = app
+        .insert_club_full(&clubpub::db::actors::NewClub {
+            slug: "tv-musterdorf",
+            name: "TV Musterdorf",
+            status: "active",
+            summary: None,
+            category: Some("sports"),
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: Some("Hauptstr. 1"),
+            postal_code: Some("66123"),
+            locality: Some("Musterdorf"),
+            lat: Some(49.234567),
+            lon: Some(7.0000049),
+            keys: &common::test_keypair(),
+        })
+        .await;
+    // A club without coordinates: omitted from the map.
+    app.insert_club_full(&clubpub::db::actors::NewClub {
+        slug: "ohnegps",
+        name: "Ohne GPS",
+        status: "active",
+        summary: None,
+        category: Some("music"),
+        legal_form: None,
+        register_nr: None,
+        register_court: None,
+        website: None,
+        street: None,
+        postal_code: None,
+        locality: Some("Andererort"),
+        lat: None,
+        lon: None,
+        keys: &common::test_keypair(),
+    })
+    .await;
+    app.insert_club("waiting", "Pending", "pending").await;
+    app.insert_club("susp", "Suspended", "suspended").await;
+
+    // Event times relative to today (default window is today..today+90 d,
+    // Europe/Berlin).
+    let in_30 = (chrono::Utc::now() + chrono::Duration::days(30))
+        .format("%Y-%m-%dT10:00:00Z")
+        .to_string();
+    let in_30_end = (chrono::Utc::now() + chrono::Duration::days(30))
+        .format("%Y-%m-%dT12:00:00Z")
+        .to_string();
+    let in_50 = (chrono::Utc::now() + chrono::Duration::days(50))
+        .format("%Y-%m-%dT10:00:00Z")
+        .to_string();
+    // Event with own coordinates → coordinates_source "event".
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-own",
+            name: "Eigenes",
+            start: &in_30,
+            end: Some(&in_30_end),
+            status: "scheduled",
+            category: Some("music"),
+            lat: Some(49.5),
+            lon: Some(7.1),
+            locality: Some("Musterdorf"),
+        },
+    )
+    .await;
+    // Event without own coordinates → club fallback, coordinates_source "club".
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-fallback",
+            name: "Fallback",
+            start: &in_30,
+            end: None,
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    // Postponed event: included with status.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-postponed",
+            name: "Verschoben",
+            start: &in_50,
+            end: None,
+            status: "postponed",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    // Cancelled event: excluded (§5.9.3).
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-cancelled",
+            name: "Abgesagt",
+            start: &in_30,
+            end: None,
+            status: "cancelled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    // Past event: outside the default window.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-past",
+            name: "Alt",
+            start: "2000-01-01T10:00:00Z",
+            end: None,
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+
+    let response = app.get("/karte.geojson").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/geo+json; charset=utf-8"
+    );
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=60"
+    );
+    let etag = response.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "strong etag");
+    let geojson = common::body_json(response).await;
+    assert_eq!(geojson["type"], "FeatureCollection");
+    let features = geojson["features"].as_array().unwrap();
+    let ids: Vec<&str> = features.iter().filter_map(|f| f["id"].as_str()).collect();
+    assert!(ids.contains(&"club:tv-musterdorf"));
+    assert!(ids.contains(&"event:uuid-own"));
+    assert!(ids.contains(&"event:uuid-fallback"));
+    assert!(ids.contains(&"event:uuid-postponed"));
+    assert!(!ids.contains(&"event:uuid-cancelled"), "cancelled excluded");
+    assert!(!ids.contains(&"event:uuid-past"), "outside the window");
+    assert!(
+        !ids.contains(&"club:ohnegps"),
+        "club without coordinates omitted"
+    );
+    assert!(!ids.contains(&"club:waiting") && !ids.contains(&"club:susp"));
+
+    // Club feature: rounded coordinates, properties of §5.9.3.
+    let club_feature = features
+        .iter()
+        .find(|f| f["id"] == "club:tv-musterdorf")
+        .unwrap();
+    assert_eq!(
+        club_feature["geometry"]["coordinates"],
+        serde_json::json!([7.0, 49.23457]),
+        "[lon, lat] rounded to 5 decimals"
+    );
+    let props = &club_feature["properties"];
+    assert_eq!(props["type"], "club");
+    assert_eq!(props["slug"], "tv-musterdorf");
+    assert_eq!(props["name"], "TV Musterdorf");
+    assert_eq!(props["url"], "https://vereine.example/verein/tv-musterdorf");
+    assert_eq!(props["category"], "sports");
+    assert_eq!(props["locality"], "Musterdorf");
+    assert_eq!(
+        props["upcoming_event_count"], 3,
+        "postponed counts, cancelled not"
+    );
+
+    // Event feature with own coordinates.
+    let own = features
+        .iter()
+        .find(|f| f["id"] == "event:uuid-own")
+        .unwrap();
+    let props = &own["properties"];
+    assert_eq!(props["type"], "event");
+    assert_eq!(props["uuid"], "uuid-own");
+    assert_eq!(
+        props["url"],
+        "https://vereine.example/termin/uuid-own".to_string()
+    );
+    assert_eq!(props["club_slug"], "tv-musterdorf");
+    assert_eq!(props["club_name"], "TV Musterdorf");
+    assert_eq!(props["category"], "music", "event's own category");
+    assert_eq!(props["start"], in_30);
+    assert_eq!(props["end"], in_30_end);
+    assert_eq!(props["all_day"], false);
+    assert_eq!(props["timezone"], "Europe/Berlin");
+    assert_eq!(props["status"], "scheduled");
+    assert_eq!(props["coordinates_source"], "event");
+    assert_eq!(
+        own["geometry"]["coordinates"],
+        serde_json::json!([7.1, 49.5])
+    );
+
+    // Event feature with club fallback coordinates.
+    let fallback = features
+        .iter()
+        .find(|f| f["id"] == "event:uuid-fallback")
+        .unwrap();
+    assert_eq!(fallback["properties"]["coordinates_source"], "club");
+    assert_eq!(
+        fallback["geometry"]["coordinates"],
+        serde_json::json!([7.0, 49.23457]),
+        "club coordinates"
+    );
+    assert_eq!(
+        fallback["properties"]["category"], "sports",
+        "club category inherited"
+    );
+    assert_eq!(fallback["properties"]["end"], serde_json::Value::Null);
+    // Postponed event is included with its status.
+    let postponed = features
+        .iter()
+        .find(|f| f["id"] == "event:uuid-postponed")
+        .unwrap();
+    assert_eq!(postponed["properties"]["status"], "postponed");
+
+    // 304 on a matching If-None-Match.
+    let response = app
+        .request(
+            Request::get("/karte.geojson")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    // category filter: only music events (club tv-musterdorf is sports, so
+    // its feature disappears; the event uuid-own has category music).
+    let response = app.get("/karte.geojson?category=music").await;
+    let geojson = common::body_json(response).await;
+    let ids: Vec<&str> = geojson["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["event:uuid-own"], "only the music event");
+
+    // place filter: case-insensitive locality, exact postal code.
+    let response = app.get("/karte.geojson?place=MUSTERDORF").await;
+    let geojson = common::body_json(response).await;
+    let ids: Vec<&str> = geojson["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"club:tv-musterdorf"));
+    assert!(
+        ids.contains(&"event:uuid-fallback"),
+        "club fallback for place"
+    );
+    let response = app.get("/karte.geojson?place=66123").await;
+    let geojson = common::body_json(response).await;
+    let ids: Vec<&str> = geojson["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"club:tv-musterdorf"), "exact postal match");
+    let response = app.get("/karte.geojson?place=nowhere").await;
+    let geojson = common::body_json(response).await;
+    assert_eq!(geojson["features"].as_array().unwrap().len(), 0);
+
+    // date filter: explicit window around the postponed event only.
+    let from = (chrono::Utc::now() + chrono::Duration::days(45))
+        .format("%Y-%m-%d")
+        .to_string();
+    let to = (chrono::Utc::now() + chrono::Duration::days(55))
+        .format("%Y-%m-%d")
+        .to_string();
+    let response = app
+        .get(&format!("/karte.geojson?from={from}&to={to}"))
+        .await;
+    let geojson = common::body_json(response).await;
+    let ids: Vec<&str> = geojson["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["event:uuid-postponed", "club:tv-musterdorf"],
+        "only the event in the window; dates never remove clubs (§5.9.1)"
+    );
+
+    // 400 on bad parameters.
+    assert_eq!(
+        app.get("/karte.geojson?category=nope").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.get("/karte.geojson?from=2027-13-40").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let f = (chrono::Utc::now() + chrono::Duration::days(400))
+        .format("%Y-%m-%d")
+        .to_string();
+    assert_eq!(
+        app.get(&format!("/karte.geojson?from=2027-01-01&to={f}"))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST,
+        "explicit window over 366 days"
+    );
+}

@@ -78,7 +78,6 @@ async fn stubs_return_501() {
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",
         "/termine.ics",
-        "/karte.geojson",
     ] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
@@ -91,5 +90,8 @@ async fn stubs_return_501() {
     let response = app.get("/n/00000000-0000-0000-0000-000000000000").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = app.get("/v/tv-musterdorf/outbox").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // /karte.geojson is implemented now (§5.9.3): 200 for everyone.
+    let response = app.get("/karte.geojson").await;
     assert_eq!(response.status(), StatusCode::OK);
 }

@@ -849,7 +849,6 @@ async fn ac06_updating_and_deleting_an_event_is_delivered() {
 ///
 /// Spec: §5.8 AC-07, §5.2 `/karte.geojson`, §4 F-04
 #[tokio::test]
-#[ignore = "spec §5.8 AC-07 – feature F-04 not built yet"]
 async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     let app = common::app().await;
     let active = app
@@ -857,22 +856,76 @@ async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
         .await;
     app.insert_club("waiting", "Not yet approved", "pending")
         .await;
-    app.insert_event(active, "uuid-future", "Upcoming", "2099-01-01T10:00:00Z")
+    app.insert_club("suspended", "Suspended Club", "suspended")
+        .await;
+    // Event within the default 90-day window and one in the past.
+    let soon = (chrono::Utc::now() + chrono::Duration::days(20))
+        .format("%Y-%m-%dT10:00:00Z")
+        .to_string();
+    app.insert_event(active, "uuid-future", "Upcoming", &soon)
         .await;
     app.insert_event(active, "uuid-past", "Past", "2000-01-01T10:00:00Z")
         .await;
 
     let response = app.get("/karte.geojson").await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/geo+json; charset=utf-8"
+    );
+    let etag = response.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
     let geojson = common::body_json(response).await;
     assert_eq!(geojson["type"], "FeatureCollection");
     let text = geojson.to_string();
     assert!(text.contains("TV Musterdorf"));
     assert!(text.contains("Upcoming"));
     assert!(!text.contains("Not yet approved"));
+    assert!(!text.contains("Suspended Club"));
     assert!(!text.contains("Past"));
 
-    todo!("filters by category and date – define the parameters in spec §5.2 first (§0.3 Q-04)");
+    // Filters (parameters per §5.9.1, decided Q-04): category, date, place.
+    let response = app.get("/karte.geojson?category=sports").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app.get("/karte.geojson?category=nope").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let from = (chrono::Utc::now() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let to = (chrono::Utc::now() + chrono::Duration::days(10))
+        .format("%Y-%m-%d")
+        .to_string();
+    let response = app
+        .get(&format!("/karte.geojson?from={from}&to={to}"))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let geojson = common::body_json(response).await;
+    assert!(
+        !geojson.to_string().contains("Upcoming"),
+        "outside the window"
+    );
+    let response = app.get("/karte.geojson?place=nowhere").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        common::body_json(response).await["features"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 304 on a matching If-None-Match.
+    let response = app
+        .request(
+            Request::get("/karte.geojson")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
 }
 
 /// AC-08: The iCal feed can be subscribed to in a calendar.

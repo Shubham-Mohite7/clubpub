@@ -150,12 +150,21 @@ pub struct Relay {
 /// axum 0.7 route patterns cannot match segment suffixes.
 ///
 /// Spec: §5.2 URL scheme + status table (AC-18, AC-26 partly), §5.4.1
-pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -> Result<Response> {
+pub async fn club(
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    data: FedData,
+) -> Result<Response> {
     let (slug, feed) = split_feed_suffix(&slug);
     match club_access(&data, slug, Some(&headers), feed.is_some()).await? {
         ClubAccess::Active(actor) => match feed {
-            Some("ics") => crate::web::routes::club_ical(slug, &data).await,
-            Some("rss") => crate::web::routes::club_rss(slug, &data).await,
+            Some("ics") => {
+                crate::web::routes::club_ical(slug, headers.clone(), uri.clone(), &data).await
+            }
+            Some("rss") => {
+                crate::web::routes::club_rss(slug, headers.clone(), uri.clone(), &data).await
+            }
             _ => {
                 if accepts_activity_json(&headers) {
                     let group = group_from_actor(&actor, &data.config)?;

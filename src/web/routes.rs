@@ -3,7 +3,7 @@
 //!
 //! Spec: §5.2 URL scheme
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::federation::{self, FedData};
 use crate::state::AppState;
 use activitypub_federation::config::{FederationConfig, FederationMiddleware};
@@ -49,8 +49,9 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         .route("/e/:uuid", get(federation::objects::event))
         .route("/n/:uuid", get(federation::objects::note))
         // Feeds and map
-        .route("/termine.ics", get(events_ical))
-        .route("/karte.geojson", get(map_geojson))
+        .route("/termine.ics", get(feeds_ical))
+        .route("/termine.rss", get(feeds_rss))
+        .route("/karte.geojson", get(crate::feeds::geojson::map_geojson))
         .layer(FederationMiddleware::new(federation))
         .layer(TraceLayer::new_for_http())
 }
@@ -63,33 +64,50 @@ pub async fn healthz(data: FedData) -> Result<&'static str> {
     Ok("ok")
 }
 
-/// `GET /karte.geojson` – active clubs and upcoming events as a GeoJSON
-/// `FeatureCollection`, filterable by category and date.
-///
-/// Spec: §5.2 URL scheme, §4 F-04 (AC-07)
-pub async fn map_geojson(_data: FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /karte.geojson"))
-}
-
 /// `GET /termine.ics` – global iCal feed (RFC 5545).
 ///
-/// Spec: §5.2 URL scheme, §4 F-05 (AC-08)
-pub async fn events_ical(_data: FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /termine.ics"))
+/// Spec: §5.2 URL scheme, §5.9.4, §4 F-05 (AC-08)
+pub async fn feeds_ical(
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    data: FedData,
+) -> Result<Response> {
+    crate::feeds::ical::events_ical(headers, uri, &data).await
+}
+
+/// `GET /termine.rss` – global RSS feed.
+///
+/// Spec: §5.2 URL scheme, §5.9.5, §4 F-05
+pub async fn feeds_rss(
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    data: FedData,
+) -> Result<Response> {
+    crate::feeds::rss::events_rss(headers, uri, &data).await
 }
 
 /// `GET /v/{slug}.ics` – iCal feed of a club (RFC 5545).
 /// Called from [`federation::actors::club`].
 ///
 /// Spec: §5.2 URL scheme, §4 F-05 (AC-08)
-pub async fn club_ical(_slug: &str, _data: &FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /v/{slug}.ics"))
+pub async fn club_ical(
+    slug: &str,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    data: &FedData,
+) -> Result<Response> {
+    crate::feeds::ical::club_ical(slug, headers, uri, data).await
 }
 
 /// `GET /v/{slug}.rss` – RSS feed of a club.
 /// Called from [`federation::actors::club`].
 ///
 /// Spec: §5.2 URL scheme, §4 F-05
-pub async fn club_rss(_slug: &str, _data: &FedData) -> Result<Response> {
-    Err(Error::NotImplemented("§5.2 GET /v/{slug}.rss"))
+pub async fn club_rss(
+    slug: &str,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    data: &FedData,
+) -> Result<Response> {
+    crate::feeds::rss::club_rss(slug, headers, uri, data).await
 }

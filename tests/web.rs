@@ -89,12 +89,9 @@ async fn missing_tile_file_returns_404() {
 async fn stubs_return_501() {
     let app = common::app().await;
     for uri in [
-        "/v/tv-musterdorf",
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",
         "/v/tv-musterdorf/outbox",
-        "/v/tv-musterdorf/followers",
-        "/v/tv-musterdorf/following",
         "/relay",
         "/e/00000000-0000-0000-0000-000000000000",
         "/n/00000000-0000-0000-0000-000000000000",

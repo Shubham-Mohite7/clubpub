@@ -2,12 +2,18 @@
 //!
 //! Spec: §5.2 URL scheme, §5.4 Outgoing objects
 
+use crate::db::actors::find_active_actor_by_slug;
+use crate::db::models::Actor;
 use crate::error::{Error, Result};
-use crate::federation::FedData;
+use crate::federation::{FedData, ACTIVITY_JSON};
+use crate::web::templates;
 use activitypub_federation::http_signatures::{generate_actor_keypair, Keypair};
 use activitypub_federation::kinds::actor::{ApplicationType, GroupType};
+use activitypub_federation::kinds::object::PlaceType;
+use activitypub_federation::protocol::context::WithContext;
 use activitypub_federation::protocol::public_key::PublicKey;
 use axum::extract::Path;
+use axum::http::{header, HeaderMap};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -35,7 +41,7 @@ pub struct Group {
     pub id: Url,
     pub preferred_username: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub inbox: Url,
     pub outbox: Url,
@@ -71,19 +77,97 @@ pub struct Relay {
     pub public_key: PublicKey,
 }
 
-/// `GET /v/{slug}` – club as HTML or AS2 JSON via content negotiation.
-/// Also dispatches `GET /v/{slug}.ics` and `GET /v/{slug}.rss` to the feeds,
-/// because axum 0.7 route patterns cannot match segment suffixes.
+/// `GET /v/{slug}` – club as HTML or AS2 JSON via content negotiation
+/// (spec §5.2 [Spec 3.2]). Also dispatches `GET /v/{slug}.ics` and
+/// `GET /v/{slug}.rss` to the feeds, because axum 0.7 route patterns cannot
+/// match segment suffixes. 404 unless the club is `active`.
 ///
 /// Spec: §5.2 URL scheme, §5.4 Outgoing objects – club
-pub async fn club(Path(slug): Path<String>, data: FedData) -> Result<Response> {
+pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -> Result<Response> {
     if let Some(slug) = slug.strip_suffix(".ics") {
         return crate::web::routes::club_ical(slug, &data).await;
     }
     if let Some(slug) = slug.strip_suffix(".rss") {
         return crate::web::routes::club_rss(slug, &data).await;
     }
-    Err(Error::NotImplemented("§5.2 GET /v/{slug}"))
+    let actor = find_active_actor_by_slug(&data.db, &slug)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if accepts_activity_json(&headers) {
+        let group = group_from_actor(&actor, &data)?;
+        // @context per spec §5.4: AS2 plus the security context for publicKey.
+        let context = serde_json::json!([
+            "https://www.w3.org/ns/activitystreams",
+            "https://w3id.org/security/v1"
+        ]);
+        crate::federation::json_response(&WithContext::new(group, context), ACTIVITY_JSON)
+    } else {
+        Ok(templates::render(&templates::ClubTemplate {
+            domain: &data.config.domain,
+            actor: &actor,
+        }))
+    }
+}
+
+/// Content negotiation per spec §5.2 [Spec 3.2]: AS2 JSON if the `Accept`
+/// header contains `application/activity+json` or the AS2 `ld+json` profile,
+/// otherwise HTML.
+fn accepts_activity_json(headers: &HeaderMap) -> bool {
+    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    accept.contains(ACTIVITY_JSON)
+        || accept.contains("application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
+}
+
+/// Builds the AS2 `Group` object of a club actor per spec §5.4 [Spec].
+/// `location` is a `Place` only if the actor has coordinates; `publicKey`
+/// with `id` = `{ap_id}#main-key` is required for HTTP Signatures [Conv].
+/// `endpoints.sharedInbox` is `{base_url}/inbox` [Spec 7.1.3].
+///
+/// Spec: §5.4 Outgoing objects – club, §5.2 URL scheme
+pub fn group_from_actor(actor: &Actor, data: &FedData) -> Result<Group> {
+    let ap_id = actor_url(actor, "")?;
+    let shared_inbox = Url::parse(&format!("{}/inbox", data.config.base_url()))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid base_url: {err}")))?;
+    let summary = if actor.summary.is_empty() {
+        None
+    } else {
+        Some(actor.summary.clone())
+    };
+    let location = match (actor.lat, actor.lon) {
+        (Some(lat), Some(lon)) => Some(crate::federation::objects::Place {
+            kind: PlaceType::Place,
+            name: actor.locality.clone().unwrap_or_else(|| actor.name.clone()),
+            latitude: Some(lat),
+            longitude: Some(lon),
+            address: None,
+        }),
+        _ => None,
+    };
+    Ok(Group {
+        kind: GroupType::Group,
+        id: ap_id.clone(),
+        preferred_username: actor.slug.clone(),
+        name: actor.name.clone(),
+        summary,
+        inbox: actor_url(actor, "/inbox")?,
+        outbox: actor_url(actor, "/outbox")?,
+        followers: actor_url(actor, "/followers")?,
+        endpoints: Endpoints { shared_inbox },
+        location,
+        public_key: PublicKey {
+            id: format!("{ap_id}#main-key"),
+            owner: ap_id,
+            public_key_pem: actor.public_key_pem.clone(),
+        },
+    })
+}
+
+/// Parses `{ap_id}{suffix}` into a `Url` (ap_id comes from our own database).
+fn actor_url(actor: &Actor, suffix: &str) -> Result<Url> {
+    Url::parse(&format!("{}{suffix}", actor.ap_id))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))
 }
 
 /// `GET /relay` – relay actor as AS2 JSON [Conv].

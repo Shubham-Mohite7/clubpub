@@ -2,6 +2,7 @@
 //!
 //! Spec: §2.2 Frontend
 
+use crate::db::models::Actor;
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
@@ -13,6 +14,16 @@ use axum::response::{Html, IntoResponse, Response};
 #[template(path = "index.html")]
 pub struct IndexTemplate<'a> {
     pub domain: &'a str,
+}
+
+/// Club page (HTML view of `GET /v/{slug}`): name, summary, address.
+///
+/// Spec: §5.2 URL scheme, §5.4 Outgoing objects – club
+#[derive(Template)]
+#[template(path = "club.html")]
+pub struct ClubTemplate<'a> {
+    pub domain: &'a str,
+    pub actor: &'a Actor,
 }
 
 /// Renders a template as an HTML response.

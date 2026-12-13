@@ -91,3 +91,203 @@ async fn webfinger_resolves_relay_actor() {
     assert_eq!(self_link["type"], ACTIVITY_JSON);
     assert_eq!(self_link["href"], format!("https://{DOMAIN}/relay"));
 }
+
+/// `GET /v/{slug}` with `Accept: application/activity+json` – the club as
+/// AS2 `Group` per spec §5.4, `Content-Type: application/activity+json`
+/// [Spec 3.2].
+#[tokio::test]
+async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+
+    let response = app
+        .request(
+            axum::http::Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let group = common::body_json(response).await;
+    assert_eq!(
+        group["@context"],
+        serde_json::json!([
+            "https://www.w3.org/ns/activitystreams",
+            "https://w3id.org/security/v1"
+        ])
+    );
+    assert_eq!(group["type"], "Group");
+    assert_eq!(group["id"], format!("https://{DOMAIN}/v/tv-musterdorf"));
+    assert_eq!(group["preferredUsername"], "tv-musterdorf");
+    assert_eq!(group["name"], "TV Musterdorf 1890 e.V.");
+    assert_eq!(
+        group["inbox"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/inbox")
+    );
+    assert_eq!(
+        group["outbox"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/outbox")
+    );
+    assert_eq!(
+        group["followers"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/followers")
+    );
+    assert_eq!(
+        group["endpoints"]["sharedInbox"],
+        format!("https://{DOMAIN}/inbox")
+    );
+    assert_eq!(
+        group["publicKey"]["id"],
+        format!("https://{DOMAIN}/v/tv-musterdorf#main-key")
+    );
+    assert_eq!(
+        group["publicKey"]["owner"],
+        format!("https://{DOMAIN}/v/tv-musterdorf")
+    );
+    assert_eq!(group["publicKey"]["publicKeyPem"], "PUBLIC");
+    // The test club has coordinates (49.23, 7.0): location as Place (§5.4).
+    assert_eq!(group["location"]["type"], "Place");
+    assert_eq!(group["location"]["latitude"], 49.23);
+    assert_eq!(group["location"]["longitude"], 7.0);
+}
+
+/// Spec: §5.2 content negotiation [Spec 3.2] – the AS2 `ld+json` profile in
+/// the `Accept` header also yields AS2 JSON.
+#[tokio::test]
+async fn actor_fetch_returns_as2_for_ld_json_profile_accept() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+
+    let response = app
+        .request(
+            axum::http::Request::get("/v/tv-musterdorf")
+                .header(
+                    header::ACCEPT,
+                    "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"",
+                )
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let group = common::body_json(response).await;
+    assert_eq!(group["type"], "Group");
+}
+
+/// Spec: §5.2 content negotiation [Spec 3.2] – without an AS2 media type in
+/// `Accept` (or with `text/html`) the club page is HTML with German text:
+/// name, summary, address.
+#[tokio::test]
+async fn actor_fetch_returns_html_page_by_default() {
+    let app = common::app().await;
+    let keys = common::test_keypair();
+    app.insert_club_full(&clubpub::db::actors::NewClub {
+        slug: "tv-musterdorf",
+        name: "TV Musterdorf 1890 e.V.",
+        status: "active",
+        summary: Some("<p>Turnen, Handball</p>"),
+        category: Some("sport"),
+        street: Some("Musterstraße 1"),
+        postal_code: Some("66111"),
+        locality: Some("Saarbrücken"),
+        lat: Some(49.23),
+        lon: Some(7.0),
+        keys: &keys,
+    })
+    .await;
+
+    for accept in [None, Some("text/html"), Some("application/json")] {
+        let mut request = axum::http::Request::get("/v/tv-musterdorf")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        if let Some(accept) = accept {
+            request
+                .headers_mut()
+                .insert(header::ACCEPT, accept.parse().unwrap());
+        }
+        let response = app.request(request).await;
+        assert_eq!(response.status(), StatusCode::OK, "accept: {accept:?}");
+        let content_type = response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(content_type.starts_with("text/html"), "{content_type}");
+        let html = common::body_string(response).await;
+        assert!(html.contains("TV Musterdorf 1890 e.V."), "name");
+        assert!(html.contains("Turnen, Handball"), "summary");
+        assert!(html.contains("Musterstraße 1"), "street");
+        assert!(html.contains("66111"), "postal code");
+        assert!(html.contains("Saarbrücken"), "locality");
+    }
+}
+
+/// Spec: §5.2 – 404 for unknown, pending and suspended clubs on `/v/{slug}`.
+#[tokio::test]
+async fn actor_fetch_returns_404_for_unknown_pending_suspended() {
+    let app = common::app().await;
+    app.insert_club("pending-club", "Pending", "pending").await;
+    app.insert_club("suspended-club", "Suspended", "suspended")
+        .await;
+
+    for slug in ["doesnotexist", "pending-club", "suspended-club"] {
+        for accept in [None, Some(ACTIVITY_JSON)] {
+            let mut request = axum::http::Request::get(format!("/v/{slug}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            if let Some(accept) = accept {
+                request
+                    .headers_mut()
+                    .insert(header::ACCEPT, accept.parse().unwrap());
+            }
+            let response = app.request(request).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{slug}");
+        }
+    }
+}
+
+/// Spec: §5.4 – `location` as `Place` only if lat/lon exist.
+#[tokio::test]
+async fn actor_without_coordinates_has_no_location() {
+    let app = common::app().await;
+    let keys = common::test_keypair();
+    app.insert_club_full(&clubpub::db::actors::NewClub {
+        slug: "ohnehort",
+        name: "Ohne Hort",
+        status: "active",
+        summary: None,
+        category: None,
+        street: None,
+        postal_code: None,
+        locality: None,
+        lat: None,
+        lon: None,
+        keys: &keys,
+    })
+    .await;
+
+    let response = app
+        .request(
+            axum::http::Request::get("/v/ohnehort")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let group = common::body_json(response).await;
+    assert!(
+        group.get("location").is_none(),
+        "no location without lat/lon"
+    );
+}

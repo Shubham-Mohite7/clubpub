@@ -14,14 +14,31 @@ pub mod objects;
 pub mod outbox;
 pub mod webfinger;
 
+use crate::error::{Error, Result};
 use crate::state::AppState;
 use activitypub_federation::config::{Data, FederationConfig};
+use axum::http::{header, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
 
 /// Request data of the federation library with our application state.
 pub type FedData = Data<AppState>;
 
 /// AS2 media type for outgoing objects [Spec 3.2].
 pub const ACTIVITY_JSON: &str = "application/activity+json";
+
+/// Serializes `value` as JSON with an explicit `Content-Type`, e.g.
+/// `application/activity+json` [Spec 3.2] or `application/jrd+json` [Conv].
+///
+/// Spec: §5.2 content negotiation
+pub fn json_response<T: Serialize>(value: &T, content_type: &'static str) -> Result<Response> {
+    let body = serde_json::to_string(value).map_err(|err| Error::Internal(err.into()))?;
+    let mut response = body.into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    Ok(response)
+}
 
 /// Creates the federation configuration for the instance.
 ///

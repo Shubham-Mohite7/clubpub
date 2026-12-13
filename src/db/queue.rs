@@ -1,0 +1,323 @@
+//! The receive pipeline's persistent tables: `received_activity` (duplicate
+//! detection), `inbox_queue` (inbound worker, ADR 0010) and `delivery_job`
+//! (delivery worker, ADR 0004), plus the `follower` upsert used by the
+//! `Follow` handler.
+//!
+//! Spec: §5.3 (tables), §5.5.4 steps 7–8, §5.6 Delivery
+
+use crate::db::models::{DeliveryJob, Follower, InboxQueueItem};
+use sqlx::SqlitePool;
+
+/// Stores a received activity in one transaction: if `activity_id` is
+/// already in `received_activity` (duplicate, step 7) nothing is inserted
+/// and `false` is returned; otherwise `received_activity` and `inbox_queue`
+/// are inserted together and `true` is returned (step 8).
+///
+/// Spec: §5.5.4 steps 7–8, ADR 0010
+pub async fn store_received(
+    pool: &SqlitePool,
+    activity_id: &str,
+    activity_json: &str,
+    target_actor_id: Option<i64>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM received_activity WHERE activity_id = ?",
+    )
+    .bind(activity_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if exists > 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO received_activity (activity_id) VALUES (?)")
+        .bind(activity_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO inbox_queue (activity_json, target_actor_id) VALUES (?, ?)")
+        .bind(activity_json)
+        .bind(target_actor_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Lists due `inbox_queue` entries (`pending`, `next_attempt_at <= now`) in
+/// arrival order, at most `limit`.
+///
+/// Spec: §5.5.4 step 8 (worker polls and processes in arrival order)
+pub async fn list_due_inbox_items(
+    pool: &SqlitePool,
+    now: &str,
+    limit: i64,
+) -> Result<Vec<InboxQueueItem>, sqlx::Error> {
+    sqlx::query_as::<_, InboxQueueItem>(
+        "SELECT * FROM inbox_queue
+         WHERE status = 'pending' AND next_attempt_at <= ?
+         ORDER BY id LIMIT ?",
+    )
+    .bind(now)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Marks an `inbox_queue` entry `done`.
+///
+/// Spec: §5.5.4 step 8, ADR 0010
+pub async fn mark_inbox_done(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE inbox_queue SET status = 'done' WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Marks an `inbox_queue` entry `failed` after the 5th attempt, or schedules
+/// the next retry (`attempts = new_attempts`, `next_attempt_at = retry_at`).
+/// Returns `true` if the entry is now `failed` (5 attempts, §5.5.4 step 8).
+///
+/// Spec: §5.5.4 step 8 (retries 1 min, 5 min, 15 min, 1 h, then failed)
+pub async fn mark_inbox_retry(
+    pool: &SqlitePool,
+    id: i64,
+    new_attempts: i64,
+    retry_at: &str,
+    error: &str,
+) -> Result<bool, sqlx::Error> {
+    if new_attempts >= 5 {
+        sqlx::query(
+            "UPDATE inbox_queue SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?",
+        )
+        .bind(new_attempts)
+        .bind(error)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        return Ok(true);
+    }
+    sqlx::query(
+        "UPDATE inbox_queue SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?",
+    )
+    .bind(new_attempts)
+    .bind(retry_at)
+    .bind(error)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(false)
+}
+
+/// Creates a delivery job for one inbox (the worker sends exactly one
+/// activity to exactly one inbox per job, ADR 0004).
+///
+/// Spec: §5.3 `delivery_job`, §5.6 Delivery
+pub async fn enqueue_delivery_job(
+    pool: &SqlitePool,
+    actor_id: i64,
+    activity_id: &str,
+    inbox_url: &str,
+    payload: &str,
+) -> Result<i64, sqlx::Error> {
+    let host = url::Url::parse(inbox_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_lowercase()));
+    let id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO delivery_job (actor_id, activity_id, inbox_url, host, payload)
+         VALUES (?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(actor_id)
+    .bind(activity_id)
+    .bind(inbox_url)
+    .bind(host)
+    .bind(payload)
+    .fetch_one(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Lists due delivery jobs (`pending`, `next_attempt_at <= now`) in arrival
+/// order, at most `limit`.
+///
+/// Spec: §5.6 Delivery (worker polls due jobs)
+pub async fn list_due_jobs(
+    pool: &SqlitePool,
+    now: &str,
+    limit: i64,
+) -> Result<Vec<DeliveryJob>, sqlx::Error> {
+    sqlx::query_as::<_, DeliveryJob>(
+        "SELECT * FROM delivery_job
+         WHERE status = 'pending' AND next_attempt_at <= ?
+         ORDER BY id LIMIT ?",
+    )
+    .bind(now)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Claims a delivery job for processing: `attempts + 1`,
+/// `next_attempt_at = now + 2 min` (§5.6 claiming). Returns the new
+/// `next_attempt_at`.
+///
+/// Spec: §5.6 Delivery (claiming)
+pub async fn claim_job(
+    pool: &SqlitePool,
+    job: &DeliveryJob,
+    claimed_until: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE delivery_job SET attempts = attempts + 1, next_attempt_at = ? WHERE id = ? AND status = 'pending'",
+    )
+    .bind(claimed_until)
+    .bind(job.id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Marks a delivery job `done`.
+///
+/// Spec: §5.6 Delivery
+pub async fn mark_job_done(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE delivery_job SET status = 'done', last_error = NULL WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Marks a delivery job `failed` (permanent) or schedules a retry with
+/// `next_attempt_at = retry_at`.
+///
+/// Spec: §5.6 Delivery (classification, retry schedule)
+pub async fn mark_job_failed(pool: &SqlitePool, id: i64, error: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE delivery_job SET status = 'failed', last_error = ? WHERE id = ?")
+        .bind(error)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Schedules the next delivery attempt (`next_attempt_at = retry_at`).
+///
+/// Spec: §5.6 Delivery (retry schedule)
+pub async fn mark_job_retry(
+    pool: &SqlitePool,
+    id: i64,
+    retry_at: &str,
+    error: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE delivery_job SET next_attempt_at = ?, last_error = ? WHERE id = ? AND status = 'pending'",
+    )
+    .bind(retry_at)
+    .bind(error)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Deletes old `done` (> 24 h) and `failed` (> 7 days) delivery jobs.
+///
+/// Spec: §5.6 Delivery (daily cleanup), §5.13
+pub async fn cleanup_jobs(
+    pool: &SqlitePool,
+    done_before: &str,
+    failed_before: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "DELETE FROM delivery_job
+         WHERE (status = 'done' AND next_attempt_at < ?)
+            OR (status = 'failed' AND next_attempt_at < ?)",
+    )
+    .bind(done_before)
+    .bind(failed_before)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// Deletes `received_activity` and `inbox_queue` rows older than 7 days.
+///
+/// Spec: §5.13 (retention 7 days)
+pub async fn cleanup_inbox(pool: &SqlitePool, before: &str) -> Result<u64, sqlx::Error> {
+    let a = sqlx::query("DELETE FROM received_activity WHERE received_at < ?")
+        .bind(before)
+        .execute(pool)
+        .await?;
+    let b = sqlx::query("DELETE FROM inbox_queue WHERE received_at < ? AND status != 'pending'")
+        .bind(before)
+        .execute(pool)
+        .await?;
+    Ok(a.rows_affected() + b.rows_affected())
+}
+
+/// Inserts or updates a follower (`unique (local_actor_id, remote_actor_id)`)
+/// with the remote actor's inbox URLs [Spec 7.5].
+///
+/// Spec: §5.3 `follower`, §5.5.1 Follow
+pub async fn upsert_follower(
+    pool: &SqlitePool,
+    local_actor_id: i64,
+    remote_actor_id: &str,
+    inbox: Option<&str>,
+    shared_inbox: Option<&str>,
+    follow_activity_id: &str,
+) -> Result<Follower, sqlx::Error> {
+    sqlx::query_as::<_, Follower>(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (local_actor_id, remote_actor_id) DO UPDATE SET
+            inbox = excluded.inbox,
+            shared_inbox = excluded.shared_inbox,
+            follow_activity_id = excluded.follow_activity_id
+         RETURNING *",
+    )
+    .bind(local_actor_id)
+    .bind(remote_actor_id)
+    .bind(inbox)
+    .bind(shared_inbox)
+    .bind(follow_activity_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Deletes the follower row of `(local_actor_id, remote_actor_id)`
+/// (`Undo{Follow}`) [Spec 7.5]. Returns whether a row was deleted.
+///
+/// Spec: §5.5.1 Undo{Follow}
+pub async fn delete_follower(
+    pool: &SqlitePool,
+    local_actor_id: i64,
+    remote_actor_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query("DELETE FROM follower WHERE local_actor_id = ? AND remote_actor_id = ?")
+        .bind(local_actor_id)
+        .bind(remote_actor_id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Deletes the follower row by the original `Follow` activity id
+/// (`Undo{Follow}` referencing the activity, not the embedded object).
+///
+/// Spec: §5.5.1 Undo{Follow}
+pub async fn delete_follower_by_activity(
+    pool: &SqlitePool,
+    remote_actor_id: &str,
+    follow_activity_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let res =
+        sqlx::query("DELETE FROM follower WHERE remote_actor_id = ? AND follow_activity_id = ?")
+            .bind(remote_actor_id)
+            .bind(follow_activity_id)
+            .execute(pool)
+            .await?;
+    Ok(res.rows_affected() > 0)
+}

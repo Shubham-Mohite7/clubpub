@@ -3,7 +3,8 @@
 
 mod common;
 
-use axum::http::{header, StatusCode};
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
 use common::DOMAIN;
 
 const ACTIVITY_JSON: &str = "application/activity+json";
@@ -912,4 +913,274 @@ async fn url_verifier_rejects_blocked_domains() {
     let sub = Url::parse("https://a.b.mastodon.example/users/alice").unwrap();
     assert!(verifier.verify(&sub).await.is_err());
     assert!(verifier.verify(&other).await.is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// Receive pipeline (spec §5.5.4): signed requests accepted (202), unsigned or
+// badly signed rejected (401), limits and status table enforced.
+// Tests run with `debug = true`, so the fake remote server on `localhost`
+// is reachable (§5.12) and the base URL is `http://vereine.example`.
+// ---------------------------------------------------------------------------
+
+const DEBUG_CLUB: &str = "http://vereine.example/v/tv-musterdorf";
+
+fn follow_json(fake: &common::fake::FakeRemote, club: &str, n: u64) -> String {
+    serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/activities/follow/{n}", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": club,
+    })
+    .to_string()
+}
+
+fn signed_follow(
+    fake: &common::fake::FakeRemote,
+    path: &str,
+    body: &str,
+) -> axum::http::Request<axum::body::Body> {
+    let key_id = format!("{}#main-key", fake.actor_id);
+    common::fake::signed_post(
+        path,
+        DOMAIN,
+        body.as_bytes(),
+        &fake.keypair.private_key,
+        &key_id,
+    )
+}
+
+/// Spec: §5.5.4 steps 4–8, §5.8 AC-01/AC-14 – a correctly signed Follow is
+/// accepted with 202, stored once in `received_activity` + `inbox_queue`,
+/// and the remote actor is cached in `remote_actor`; a duplicate id is
+/// answered 202 but stored only once (step 7).
+#[tokio::test]
+async fn inbox_accepts_signed_follow_and_stores_it_once() {
+    let app = common::debug_app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+    let body = follow_json(&fake, DEBUG_CLUB, 1);
+
+    for attempt in 1..=2 {
+        let response = app
+            .request(signed_follow(&fake, "/v/tv-musterdorf/inbox", &body))
+            .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED, "attempt {attempt}");
+    }
+
+    let (queue,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_queue")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(queue, 1, "duplicate stored only once");
+    let (received,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM received_activity")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(received, 1);
+    let (target,): (Option<i64>,) = sqlx::query_as("SELECT target_actor_id FROM inbox_queue")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(target.is_some(), "club inbox sets target_actor_id");
+    // The library fetched the actor → remote_actor row exists.
+    let (remote,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM remote_actor WHERE id = ?")
+        .bind(&fake.actor_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(remote, 1);
+
+    // Shared and relay inbox accept the same activity as well (202, queued
+    // with NULL / relay target).
+    let response = app
+        .request(signed_follow(
+            &fake,
+            "/inbox",
+            &follow_json(&fake, DEBUG_CLUB, 2),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let (target,): (Option<i64>,) = sqlx::query_as(
+        "SELECT target_actor_id FROM inbox_queue WHERE activity_json LIKE '%follow/2%'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(target, None, "shared inbox: NULL target");
+    let response = app
+        .request(signed_follow(
+            &fake,
+            "/relay/inbox",
+            &follow_json(&fake, "http://vereine.example/relay", 3),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+/// Spec: §5.5.4 steps 1–2, §5.12, §5.8 AC-09/AC-14 – body limit 413, id/actor
+/// host mismatch 400, blocked domain 403 (keyId host), clock skew 401,
+/// badly signed 401.
+#[tokio::test]
+async fn inbox_enforces_limits_blocks_skew_and_signature() {
+    use clubpub::db::blocks::insert_domain_block;
+
+    let app = common::debug_app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+
+    // 413: body larger than 200 KiB (§5.12) – even before the signature.
+    let big = "x".repeat(201 * 1024);
+    let response = app
+        .request(
+            Request::post("/inbox")
+                .header(header::CONTENT_TYPE, ACTIVITY_JSON)
+                .body(Body::from(big))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 400: host of id ≠ host of actor.
+    let body = serde_json::json!({
+        "id": "https://other.example/follows/1",
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": DEBUG_CLUB,
+    })
+    .to_string();
+    let response = app.request(signed_follow(&fake, "/inbox", &body)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // 400: missing type.
+    let body = serde_json::json!({
+        "id": format!("{}/activities/x", fake.base_url),
+        "actor": fake.actor_id,
+        "object": DEBUG_CLUB,
+    })
+    .to_string();
+    let response = app.request(signed_follow(&fake, "/inbox", &body)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // 401: Date two hours in the past (§5.5.4 step 4, ±1 h window).
+    let body = follow_json(&fake, DEBUG_CLUB, 10);
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    let response = app
+        .request(common::fake::signed_post_with_date(
+            "/inbox",
+            DOMAIN,
+            body.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+            old,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // 401: valid format but signed with the wrong key (signature mismatch,
+    // actor cached → no forced refetch within 5 min → 401).
+    let other_keys =
+        activitypub_federation::http_signatures::generate_actor_keypair().expect("keypair");
+    let body = follow_json(&fake, DEBUG_CLUB, 11);
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            DOMAIN,
+            body.as_bytes(),
+            &other_keys.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // 403: keyId host on the domain blocklist → rejected before body read.
+    insert_domain_block(&app.state.db, "localhost", Some("spam"), None, None)
+        .await
+        .unwrap();
+    let body = follow_json(&fake, DEBUG_CLUB, 12);
+    let response = app.request(signed_follow(&fake, "/inbox", &body)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+/// Spec: §5.5.4 step 3 – an unknown actor deleting itself gets 202 without
+/// any fetch (the fake server would answer 404; `remote_actor` stays empty).
+#[tokio::test]
+async fn inbox_unknown_self_delete_returns_202_without_fetch() {
+    let app = common::debug_app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+
+    let bob = format!("{}/users/bob", fake.base_url);
+    let body = serde_json::json!({
+        "id": format!("{}/activities/delete/1", fake.base_url),
+        "type": "Delete",
+        "actor": bob,
+        "object": bob,
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            DOMAIN,
+            body.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let (remote,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM remote_actor")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(remote, 0, "no fetch for unknown self-Delete");
+    // Nothing queued (step 3 discards before step 8).
+    let (queue,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_queue")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(queue, 0);
+}
+
+/// Spec: §5.2 status table on `POST /v/{slug}/inbox` – applied before the
+/// signature check: suspended → 403, deleted → 410, pending → 404,
+/// unknown → 404.
+#[tokio::test]
+async fn club_inbox_applies_status_table_before_signature() {
+    let app = common::debug_app().await;
+    app.insert_club("tv-aktiv", "Aktiv", "active").await;
+    app.insert_club("tv-suspended", "Suspended", "suspended")
+        .await;
+    app.insert_club("tv-deleted", "Deleted", "deleted").await;
+    app.insert_club("tv-pending", "Pending", "pending").await;
+
+    let body = serde_json::json!({
+        "id": "https://mastodon.example/follows/1",
+        "type": "Follow",
+        "actor": "https://mastodon.example/users/alice",
+        "object": DEBUG_CLUB,
+    })
+    .to_string();
+    // Unsigned is enough: the status table runs first.
+    for (slug, expected) in [
+        ("tv-aktiv", StatusCode::UNAUTHORIZED), // active → pipeline → 401 (no signature)
+        ("tv-suspended", StatusCode::FORBIDDEN),
+        ("tv-deleted", StatusCode::GONE),
+        ("tv-pending", StatusCode::NOT_FOUND),
+        ("tv-unknown", StatusCode::NOT_FOUND),
+    ] {
+        let response = app
+            .request(
+                Request::post(format!("/v/{slug}/inbox"))
+                    .header(header::CONTENT_TYPE, ACTIVITY_JSON)
+                    .body(Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), expected, "{slug}");
+    }
 }

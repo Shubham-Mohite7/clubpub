@@ -263,13 +263,14 @@ async fn ac08_ical_feed_can_be_subscribed() {
 }
 
 /// AC-09: Unsigned or incorrectly signed requests to the inbox are rejected
-/// with 401.
+/// with 401; a correctly signed request from a (fake) Mastodon account is
+/// accepted with 202.
 ///
-/// Spec: §5.8 AC-09, §5.5 Receipt (HTTP Signatures, draft-cavage [Conv])
+/// Spec: §5.8 AC-09, §5.5.4 step 4 (HTTP Signatures, draft-cavage [Conv])
 #[tokio::test]
-#[ignore = "spec §5.8 AC-09 – inbox (F-01) not built yet"]
 async fn ac09_unsigned_or_badly_signed_inbox_requests_return_401() {
-    let app = common::app().await;
+    // debug = true: the fake remote server on http://localhost is reachable.
+    let app = common::debug_app().await;
     app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
     let follow = serde_json::json!({
@@ -277,7 +278,7 @@ async fn ac09_unsigned_or_badly_signed_inbox_requests_return_401() {
         "id": "https://mastodon.example/follows/1",
         "type": "Follow",
         "actor": "https://mastodon.example/users/alice",
-        "object": "https://vereine.example/v/tv-musterdorf"
+        "object": "http://vereine.example/v/tv-musterdorf"
     })
     .to_string();
 
@@ -294,7 +295,8 @@ async fn ac09_unsigned_or_badly_signed_inbox_requests_return_401() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
 
-    // Badly signed: Signature header with an invalid signature
+    // Badly signed: Signature header with an invalid signature (and a Date
+    // outside the ±1 h window, and no Digest) → 401 at the pre-checks.
     let response = app
         .request(
             Request::post("/inbox")
@@ -309,6 +311,34 @@ async fn ac09_unsigned_or_badly_signed_inbox_requests_return_401() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // Correctly signed by the fake server's actor → 202, and the activity is
+    // queued (§5.5.4 step 8).
+    let fake = common::fake::start().await;
+    let signed_follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/v/tv-musterdorf"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/v/tv-musterdorf/inbox",
+            common::DOMAIN,
+            signed_follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let (queue,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_queue")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(queue, 1);
 }
 
 /// AC-10: Installation on a fresh server with binary, configuration file and
@@ -360,9 +390,117 @@ async fn ac13_deleted_event_is_tombstoned_and_answers_410() {
 ///
 /// Spec: §5.8 AC-14, §5.5.4
 #[tokio::test]
-#[ignore = "spec §5.8 AC-14 – receive pipeline not built yet"]
 async fn ac14_receive_pipeline_limits_and_duplicates() {
-    todo!("write together with the feature (spec §5.5.4)");
+    use clubpub::db::blocks::insert_domain_block;
+
+    let app = common::debug_app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+    let club = "http://vereine.example/v/tv-musterdorf";
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let follow = |n: u64| {
+        serde_json::json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": format!("{}/follows/{n}", fake.base_url),
+            "type": "Follow",
+            "actor": fake.actor_id,
+            "object": club,
+        })
+        .to_string()
+    };
+
+    // Correctly signed Follow → 202; the same id again → 202, stored once.
+    for _ in 0..2 {
+        let response = app
+            .request(common::fake::signed_post(
+                "/v/tv-musterdorf/inbox",
+                common::DOMAIN,
+                follow(1).as_bytes(),
+                &fake.keypair.private_key,
+                &key_id,
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+    let (received,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM received_activity")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let (queue,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_queue")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(received, 1, "duplicate id stored once (§5.5.4 step 7)");
+    assert_eq!(queue, 1);
+
+    // 413: body larger than 200 KiB (§5.12, §5.5.4 step 2).
+    let big = "x".repeat(201 * 1024);
+    let response = app
+        .request(
+            Request::post("/inbox")
+                .header(header::CONTENT_TYPE, ACTIVITY_JSON)
+                .body(Body::from(big))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 401 on Date skew: signed with a Date two hours in the past.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    let response = app
+        .request(common::fake::signed_post_with_date(
+            "/inbox",
+            common::DOMAIN,
+            follow(2).as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+            old,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // Unknown self-Delete → 202 without a fetch (step 3, [Conv: Mastodon]).
+    let bob = format!("{}/users/bob", fake.base_url);
+    let delete = serde_json::json!({
+        "id": format!("{}/activities/delete/1", fake.base_url),
+        "type": "Delete",
+        "actor": bob,
+        "object": bob,
+    })
+    .to_string();
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            common::DOMAIN,
+            delete.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let (remote,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM remote_actor WHERE id = ?")
+        .bind(&bob)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(remote, 0, "no fetch for unknown self-Delete");
+
+    // 403 for a blocked domain: keyId host `localhost` on the blocklist →
+    // rejected in step 1, before the body is read.
+    insert_domain_block(&app.state.db, "localhost", Some("spam"), None, None)
+        .await
+        .unwrap();
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            common::DOMAIN,
+            follow(3).as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 /// AC-15: Delivery retries 5xx per schedule, ends on 4xx, defers degraded hosts, releases on success.

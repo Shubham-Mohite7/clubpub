@@ -20,6 +20,17 @@ pub enum Error {
     /// Missing or invalid HTTP signature (spec §5.5, AC-09) [Conv].
     #[error("unauthorized")]
     Unauthorized,
+    /// `202 Accepted` – duplicate, unknown self-Delete/Update or deleted
+    /// actor (spec §5.5.4 steps 3, 6, 7).
+    #[error("accepted")]
+    Accepted,
+    /// `403 Forbidden` – blocked domain (spec §5.5.4 steps 1–2, §5.12).
+    #[error("forbidden")]
+    Forbidden,
+    /// `503 Service Unavailable` – key fetch network error or remote 5xx
+    /// (spec §5.5.4 step 5).
+    #[error("service unavailable")]
+    Unavailable,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
     #[error(transparent)]
@@ -36,6 +47,9 @@ impl Error {
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::BadRequest(_) => StatusCode::BAD_REQUEST,
             Error::Unauthorized => StatusCode::UNAUTHORIZED,
+            Error::Accepted => StatusCode::ACCEPTED,
+            Error::Forbidden => StatusCode::FORBIDDEN,
+            Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Error::Database(_) | Error::Federation(_) | Error::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }

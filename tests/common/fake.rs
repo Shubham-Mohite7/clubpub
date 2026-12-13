@@ -169,9 +169,29 @@ pub fn signed_post(
     private_key_pem: &str,
     key_id: &str,
 ) -> Request<axum::body::Body> {
+    signed_post_with_date(
+        path,
+        host,
+        body,
+        private_key_pem,
+        key_id,
+        std::time::SystemTime::now(),
+    )
+}
+
+/// Same as [`signed_post`], but with an explicit `Date` header (for clock
+/// skew tests, spec §5.5.4 step 4).
+pub fn signed_post_with_date(
+    path: &str,
+    host: &str,
+    body: &[u8],
+    private_key_pem: &str,
+    key_id: &str,
+    date_time: std::time::SystemTime,
+) -> Request<axum::body::Body> {
     let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem).expect("parse test key");
     let digest = Base64.encode(Sha256::digest(body));
-    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
+    let date = httpdate::fmt_http_date(date_time);
     // The signing string is built exactly like the library verifies it:
     // `(request-target): post /path\nhost: …\ndate: …\ndigest: SHA-256=…`.
     let signing_string = format!(

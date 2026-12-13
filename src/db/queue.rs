@@ -336,3 +336,56 @@ pub async fn delete_followers_by_inbox(
         .await?;
     Ok(res.rows_affected())
 }
+
+/// A follower's delivery target: remote actor id plus personal and shared
+/// inbox (from `remote_actor`, falling back to the `follower` columns).
+///
+/// Spec: §5.6 (targets bundled by sharedInbox), §5.3 `follower`/`remote_actor`
+#[derive(Debug, Clone)]
+pub struct FollowerInbox {
+    pub remote_actor_id: String,
+    pub inbox: String,
+    pub shared_inbox: Option<String>,
+}
+
+/// Lists the followers of a local actor with their inbox URLs.
+///
+/// Spec: §5.6 Delivery (recipients)
+pub async fn list_follower_inboxes(
+    pool: &SqlitePool,
+    local_actor_id: i64,
+) -> Result<Vec<FollowerInbox>, sqlx::Error> {
+    sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
+        "SELECT f.remote_actor_id,
+                COALESCE(r.inbox, f.inbox) AS inbox,
+                r.shared_inbox,
+                f.inbox AS f_inbox,
+                f.shared_inbox AS f_shared
+         FROM follower f LEFT JOIN remote_actor r ON r.id = f.remote_actor_id
+         WHERE f.local_actor_id = ?",
+    )
+    .bind(local_actor_id)
+    .fetch_all(pool)
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .map(
+                |(remote_actor_id, inbox, r_shared, f_inbox, f_shared)| FollowerInbox {
+                    remote_actor_id,
+                    inbox: inbox.unwrap_or_else(|| f_inbox.unwrap_or_default()),
+                    shared_inbox: r_shared.or(f_shared),
+                },
+            )
+            .filter(|f| !f.inbox.is_empty())
+            .collect()
+    })
+}

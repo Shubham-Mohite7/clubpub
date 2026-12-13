@@ -16,7 +16,7 @@
 //! Spec: §5.5.1 Incoming activities, §5.5.4 step 8, §5.4.5 Activity ids, ADR 0010
 
 use crate::db::actors::{find_actor_by_ap_id, find_actor_by_slug};
-use crate::db::models::{Actor, Event};
+use crate::db::models::Actor;
 use crate::db::queue::{
     delete_follower, delete_follower_by_activity, enqueue_delivery_job, list_due_inbox_items,
     mark_inbox_done, mark_inbox_retry, upsert_follower,
@@ -300,47 +300,152 @@ pub fn accept_id(actor_ap_id: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Outgoing activities (stubs until the features that create them are built)
+// Outgoing activity payloads and their delivery jobs (§5.6, §5.4.5, §5.5.3)
 // ---------------------------------------------------------------------------
 
-/// Creates `Create{Event}` for a new event, addressed `to: Public`,
-/// `cc: followers` [Spec 7.1.1].
+/// `Create{Event}`: id `{event id}#create`, actor = club, embedded full Event
+/// object, `to: [Public]`, `cc: [club followers]` [Spec 7.1.1].
 ///
-/// Spec: §5.4 Event, §5.6 Delivery (AC-02)
-pub fn create_event(_actor: &Actor, _event: &Event, _data: &FedData) -> Result<serde_json::Value> {
-    Err(Error::NotImplemented("§5.6 Create{Event}"))
+/// Spec: §5.6 Delivery (shapes), §5.4.5 Activity ids, §5.8 AC-02
+pub fn create_activity(
+    club: &Actor,
+    event_ap_id: &str,
+    object: &serde_json::Value,
+) -> serde_json::Value {
+    activity_json(
+        format!("{event_ap_id}#create"),
+        "Create",
+        &club.ap_id,
+        object.clone(),
+        &club.ap_id,
+    )
 }
 
-/// Creates `Update{Event}` when an event changes [Spec 7.3].
+/// `Update{Event}`: id `{event id}#update-{sequence}`, actor = club, embedded
+/// full Event object with a new `updated` [Spec 7.3].
 ///
-/// Spec: §5.6 Delivery (AC-06)
-pub fn update_event(_actor: &Actor, _event: &Event, _data: &FedData) -> Result<serde_json::Value> {
-    Err(Error::NotImplemented("§5.6 Update{Event}"))
+/// Spec: §5.6 Delivery (shapes), §5.4.5 Activity ids, §5.8 AC-06
+pub fn update_activity(
+    club: &Actor,
+    event_ap_id: &str,
+    sequence: i64,
+    object: &serde_json::Value,
+) -> serde_json::Value {
+    activity_json(
+        format!("{event_ap_id}#update-{sequence}"),
+        "Update",
+        &club.ap_id,
+        object.clone(),
+        &club.ap_id,
+    )
 }
 
-/// Creates `Delete` with `Tombstone` when an event is deleted [Spec 7.4].
+/// `Delete` with a `Tombstone` object when an event is deleted [Spec 7.4]:
+/// id `{event id}#delete`, object `{"type": "Tombstone", "id", "formerType":
+/// "Event", "deleted"}`.
 ///
-/// Spec: §5.6 Delivery (AC-06)
-pub fn delete_event(_actor: &Actor, _event: &Event, _data: &FedData) -> Result<serde_json::Value> {
-    Err(Error::NotImplemented("§5.6 Delete{Event}"))
+/// Spec: §5.6 Delivery (shapes), §5.4.5 Activity ids, §5.8 AC-13
+pub fn delete_activity(club: &Actor, event_ap_id: &str, deleted: &str) -> serde_json::Value {
+    let tombstone = serde_json::json!({
+        "type": "Tombstone",
+        "id": event_ap_id,
+        "formerType": "Event",
+        "deleted": deleted,
+    });
+    activity_json(
+        format!("{event_ap_id}#delete"),
+        "Delete",
+        &club.ap_id,
+        tombstone,
+        &club.ap_id,
+    )
 }
 
-/// Creates `Delete{Group}` when a club is deleted [Spec 7.4].
+/// Relay `Announce{Event}` by URI: id `{base_url}/relay/announces/{uuid}`,
+/// actor = relay, `object` = the event id (Mobilizon re-fetches it and checks
+/// `attributedTo`), `to: [Public]`, `cc: [relay followers]` [Conv: Mobilizon].
 ///
-/// Spec: §5.6 Delivery
-pub fn delete_group(_actor: &Actor, _data: &FedData) -> Result<serde_json::Value> {
-    Err(Error::NotImplemented("§5.6 Delete{Group}"))
+/// Spec: §5.5.3 Relay, §5.4.5 Activity ids, §5.8 AC-03/AC-11
+pub fn announce_activity(
+    relay: &Actor,
+    base_url: &str,
+    event_uuid: &str,
+    event_ap_id: &str,
+) -> serde_json::Value {
+    activity_json(
+        format!("{base_url}/relay/announces/{event_uuid}"),
+        "Announce",
+        &relay.ap_id,
+        serde_json::Value::String(event_ap_id.to_owned()),
+        &relay.ap_id,
+    )
 }
 
-/// Creates `Announce{Event}` from the relay to its followers [Conv: Mobilizon].
+/// Builds an activity JSON: `@context`, id, type, actor, object, `to: [Public]`,
+/// `cc: [{actor}/followers]`.
 ///
-/// Spec: §5.5 Follow to relay (AC-03)
-pub fn relay_announce(
-    _relay: &Actor,
-    _event: &Event,
-    _data: &FedData,
-) -> Result<serde_json::Value> {
-    Err(Error::NotImplemented("§5.5 Relay Announce"))
+/// Spec: §5.6 Delivery (shapes), §5.4.3 (Public in to)
+fn activity_json(
+    id: String,
+    kind: &str,
+    actor: &str,
+    object: serde_json::Value,
+    cc_actor: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": id,
+        "type": kind,
+        "actor": actor,
+        "object": object,
+        "to": [crate::federation::objects::PUBLIC],
+        "cc": [format!("{cc_actor}/followers")],
+    })
+}
+
+/// Enqueues one activity for the followers of `target_actor_id` (the club for
+/// Create/Update/Delete, the relay for Announce): targets bundled by
+/// `sharedInbox` [Spec 7.1.3], duplicates removed by URL, blocked domains
+/// skipped; one `delivery_job` per inbox with `activity_id` and `host`
+/// filled, signed by `signing_actor_id`. Returns the number of jobs.
+///
+/// Spec: §5.6 Delivery (recipients), ADR 0004
+pub async fn enqueue_activity(
+    data: &FedData,
+    signing_actor: &Actor,
+    activity: &serde_json::Value,
+    target_actor_id: i64,
+) -> Result<usize> {
+    use crate::db::blocks::domain_blocked;
+    use crate::db::queue::{enqueue_delivery_job, list_follower_inboxes};
+    use std::collections::BTreeSet;
+
+    let activity_id = activity["id"].as_str().unwrap_or_default().to_owned();
+    let payload = serde_json::to_string(activity)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("serialize activity: {err}")))?;
+    let followers = list_follower_inboxes(&data.db, target_actor_id).await?;
+    // Bundle by sharedInbox, else personal inbox; dedup by URL; skip blocked.
+    let mut targets: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for f in followers {
+        let target = f.shared_inbox.clone().unwrap_or_else(|| f.inbox.clone());
+        if let Ok(url) = url::Url::parse(&target) {
+            if let Some(host) = url.host_str() {
+                if domain_blocked(&data.db, &host.to_lowercase()).await? {
+                    continue;
+                }
+            }
+        }
+        if seen.insert(target.clone()) {
+            targets.push(target);
+        }
+    }
+    let mut count = 0;
+    for inbox in targets {
+        enqueue_delivery_job(&data.db, signing_actor.id, &activity_id, &inbox, &payload).await?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Finds the relay actor (for tests and the worker).

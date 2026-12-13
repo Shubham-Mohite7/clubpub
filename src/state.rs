@@ -27,6 +27,12 @@ pub struct AppState {
     ///
     /// Spec: §5.6 Delivery
     pub delivery_poll_ms: Arc<AtomicU64>,
+    /// Coalescing delay for `Update{Event}` in seconds (default 60,
+    /// §5.11.3 `federate_after = now + 60 s`). Shared via `Arc`, so tests can
+    /// lower it – not part of the user config.
+    ///
+    /// Spec: §5.11.3
+    pub federation_coalesce_secs: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -37,6 +43,9 @@ impl AppState {
             db,
             inbox_poll_ms: Arc::new(AtomicU64::new(default_ms)),
             delivery_poll_ms: Arc::new(AtomicU64::new(default_ms)),
+            federation_coalesce_secs: Arc::new(AtomicU64::new(
+                crate::domain::events::FEDERATE_AFTER_SECS,
+            )),
         }
     }
 }

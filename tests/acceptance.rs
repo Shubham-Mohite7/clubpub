@@ -222,13 +222,123 @@ async fn ac01_mastodon_finds_club_via_search_and_can_follow() {
 ///
 /// Spec: §5.8 AC-02, §5.4 Event, §5.6 Delivery
 #[tokio::test]
-#[ignore = "spec §5.8 AC-02 – feature F-02 and delivery not built yet"]
 async fn ac02_new_event_appears_within_one_minute_with_date_and_place() {
-    todo!(
-        "register a fake Mastodon inbox as follower, create an event, receive \
-         Create{{Event}} within 60 s; content contains date and place, \
-         to: Public, cc: followers (§5.4, §5.6)"
+    use clubpub::domain::events::{create_event, EventInput};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    // Short poll intervals for the workers (via the test AppState).
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    app.state
+        .federation_coalesce_secs
+        .store(1, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+
+    // A fake Mastodon account follows the club.
+    let fake = common::fake::start().await;
+    let follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/v/tv-musterdorf"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/v/tv-musterdorf/inbox",
+            common::DOMAIN,
+            follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = clubpub::db::actors::count_followers(&app.state.db, club_id)
+            .await
+            .unwrap();
+        if count == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "follower not stored in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Create an event via the domain function (the API will call this later).
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Kinderturnen".to_owned()),
+            description: Some("Jeden Dienstag in der Turnhalle.".to_owned()),
+            start_local: Some("2027-06-12T14:00".to_owned()),
+            end_local: Some("2027-06-12T16:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            location_name: Some("Turnhalle Musterdorf".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+
+    // The fake server receives Create{Event} within the test timeout.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let body = loop {
+        let found = {
+            let recorded = fake.received.lock().expect("lock");
+            recorded
+                .iter()
+                .find(|r| {
+                    serde_json::from_slice::<serde_json::Value>(&r.body)
+                        .map(|v| v["type"] == "Create")
+                        .unwrap_or(false)
+                })
+                .map(|r| r.body.clone())
+        };
+        if let Some(body) = found {
+            break body;
+        }
+        assert!(Instant::now() < deadline, "no Create{{Event}} delivered");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let create: serde_json::Value = serde_json::from_slice(&body).expect("create json");
+    let event_id = format!("http://vereine.example/e/{}", event.uuid);
+    assert_eq!(create["id"], format!("{event_id}#create"), "§5.4.5 id");
+    assert_eq!(create["type"], "Create");
+    assert_eq!(create["actor"], "http://vereine.example/v/tv-musterdorf");
+    assert_eq!(create["object"]["type"], "Event");
+    assert_eq!(create["object"]["id"], event_id);
+    assert_eq!(
+        create["to"],
+        serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
     );
+    assert_eq!(
+        create["cc"],
+        serde_json::json!(["http://vereine.example/v/tv-musterdorf/followers"])
+    );
+    // Date and place in the text (§5.4.3 date/place line).
+    let summary = create["object"]["summary"].as_str().expect("summary");
+    assert!(summary.contains("📅"), "date line in summary: {summary}");
+    assert!(summary.contains("📍"), "place line in summary: {summary}");
+    let content = create["object"]["content"].as_str().expect("content");
+    assert!(content.contains("Jeden Dienstag"));
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-03: A Mobilizon instance follows the relay and lists the event publicly.
@@ -308,12 +418,157 @@ async fn ac05_reply_from_mastodon_lands_in_club_inbox() {
 ///
 /// Spec: §5.8 AC-06, §5.6 Delivery (Update{Event}, Delete with Tombstone)
 #[tokio::test]
-#[ignore = "spec §5.8 AC-06 – feature F-02 and delivery not built yet"]
 async fn ac06_updating_and_deleting_an_event_is_delivered() {
-    todo!(
-        "fake inboxes (Mastodon, Mobilizon) as followers; update event → \
-         Update{{Event}}, delete → Delete with Tombstone (§5.6)"
-    );
+    use clubpub::domain::events::{create_event, delete_event, update_event, EventInput};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    /// Waits until `fake` has received an activity of `kind` and returns its body.
+    async fn wait_for(
+        fake: &common::fake::FakeRemote,
+        kind: &str,
+        deadline: Instant,
+    ) -> serde_json::Value {
+        loop {
+            let found = {
+                let recorded = fake.received.lock().expect("lock");
+                recorded
+                    .iter()
+                    .find(|r| {
+                        serde_json::from_slice::<serde_json::Value>(&r.body)
+                            .map(|v| v["type"] == kind)
+                            .unwrap_or(false)
+                    })
+                    .map(|r| r.body.clone())
+            };
+            if let Some(body) = found {
+                return serde_json::from_slice(&body).expect("activity json");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {kind} delivered to {} in time",
+                fake.base_url
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    app.state
+        .federation_coalesce_secs
+        .store(1, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+
+    // A fake Mastodon and a fake Mobilizon account follow the club.
+    let mastodon = common::fake::start().await;
+    let mobilizon = common::fake::start().await;
+    for (n, fake) in [&mastodon, &mobilizon].iter().enumerate() {
+        let follow = serde_json::json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": format!("{}/follows/{n}", fake.base_url),
+            "type": "Follow",
+            "actor": fake.actor_id,
+            "object": "http://vereine.example/v/tv-musterdorf"
+        })
+        .to_string();
+        let key_id = format!("{}#main-key", fake.actor_id);
+        let response = app
+            .request(common::fake::signed_post(
+                "/v/tv-musterdorf/inbox",
+                common::DOMAIN,
+                follow.as_bytes(),
+                &fake.keypair.private_key,
+                &key_id,
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = clubpub::db::actors::count_followers(&app.state.db, club_id)
+            .await
+            .unwrap();
+        if count == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "followers not stored in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Kinderturnen".to_owned()),
+            start_local: Some("2027-06-12T14:00".to_owned()),
+            end_local: Some("2027-06-12T16:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+    let event_id = format!("http://vereine.example/e/{}", event.uuid);
+
+    // Update: sequence + 1, coalesced Update{Event} with a new `updated`.
+    let updated = update_event(
+        &data,
+        &club,
+        &event.uuid,
+        &EventInput {
+            name: Some("Kinderturnen (neu)".to_owned()),
+            description: Some("Verlegter Termin.".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("update_event");
+    assert_eq!(updated.sequence, 1, "sequence incremented (§5.4.5)");
+    let updated_at = updated.updated.clone().expect("updated set");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    for fake in [&mastodon, &mobilizon] {
+        let update = wait_for(fake, "Update", deadline).await;
+        assert_eq!(update["id"], format!("{event_id}#update-1"), "§5.4.5 id");
+        assert_eq!(update["type"], "Update");
+        assert_eq!(update["object"]["type"], "Event");
+        assert_eq!(update["object"]["id"], event_id);
+        assert_eq!(
+            update["object"]["updated"],
+            serde_json::json!(updated_at),
+            "strictly increasing updated (§5.4.3)"
+        );
+        assert_eq!(update["object"]["name"], "Kinderturnen (neu)");
+    }
+
+    // Delete: Delete with Tombstone to both followers.
+    delete_event(&data, &club, &event.uuid)
+        .await
+        .expect("delete_event");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    for fake in [&mastodon, &mobilizon] {
+        let delete = wait_for(fake, "Delete", deadline).await;
+        assert_eq!(delete["id"], format!("{event_id}#delete"), "§5.4.5 id");
+        assert_eq!(delete["type"], "Delete");
+        assert_eq!(delete["object"]["type"], "Tombstone");
+        assert_eq!(delete["object"]["formerType"], "Event");
+        assert_eq!(delete["object"]["id"], event_id);
+        assert!(delete["object"]["deleted"].is_string());
+    }
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-07: The map shows all active clubs and upcoming events, filterable by
@@ -661,9 +916,121 @@ async fn ac12_outgoing_event_matches_mobilizon_and_mastodon_rules() {
 ///
 /// Spec: §5.8 AC-13, §5.2, §5.6
 #[tokio::test]
-#[ignore = "spec §5.8 AC-13 – F-02 deletion not built yet"]
 async fn ac13_deleted_event_is_tombstoned_and_answers_410() {
-    todo!("write together with the feature (spec §5.2, §5.6)");
+    use clubpub::domain::events::{create_event, delete_event, EventInput};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    app.state
+        .federation_coalesce_secs
+        .store(1, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+
+    let fake = common::fake::start().await;
+    let follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/v/tv-musterdorf"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/v/tv-musterdorf/inbox",
+            common::DOMAIN,
+            follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = clubpub::db::actors::count_followers(&app.state.db, club_id)
+            .await
+            .unwrap();
+        if count == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "follower not stored in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Kinderturnen".to_owned()),
+            start_local: Some("2027-06-12T14:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+    delete_event(&data, &club, &event.uuid)
+        .await
+        .expect("delete_event");
+
+    // The Delete with Tombstone is delivered to the follower (§5.6).
+    let event_id = format!("http://vereine.example/e/{}", event.uuid);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let body = loop {
+        let found = {
+            let recorded = fake.received.lock().expect("lock");
+            recorded
+                .iter()
+                .find(|r| {
+                    serde_json::from_slice::<serde_json::Value>(&r.body)
+                        .map(|v| v["type"] == "Delete")
+                        .unwrap_or(false)
+                })
+                .map(|r| r.body.clone())
+        };
+        if let Some(body) = found {
+            break body;
+        }
+        assert!(Instant::now() < deadline, "no Delete delivered");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let delete: serde_json::Value = serde_json::from_slice(&body).expect("delete json");
+    assert_eq!(delete["id"], format!("{event_id}#delete"));
+    assert_eq!(delete["object"]["type"], "Tombstone");
+    assert_eq!(delete["object"]["formerType"], "Event");
+    assert_eq!(delete["object"]["id"], event_id);
+
+    // GET /e/{uuid} answers 410 with a Tombstone for AS2 clients (§5.2).
+    let response = app
+        .request(
+            Request::get(format!("/e/{}", event.uuid))
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let tombstone = common::body_json(response).await;
+    assert_eq!(tombstone["type"], "Tombstone");
+    assert_eq!(tombstone["formerType"], "Event");
+    assert_eq!(tombstone["id"], event_id);
+    assert!(tombstone["deleted"].is_string());
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-14: Receive pipeline: 413, 401 on Date skew, 403 for blocked domains, duplicates once, unknown self-Delete 202.

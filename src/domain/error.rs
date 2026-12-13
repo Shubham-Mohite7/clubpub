@@ -30,6 +30,9 @@ pub enum DomainError {
     /// `403 forbidden` (e.g. suspended club cannot change anything, §5.11.3).
     #[error("forbidden")]
     Forbidden,
+    /// Unexpected internal error (maps to `500` in the API).
+    #[error("internal: {0}")]
+    Internal(String),
 }
 
 /// Result type of the domain layer.
@@ -41,5 +44,10 @@ impl DomainError {
     /// Spec: §5.10.6
     pub fn validation(field: &'static str, code: &'static str) -> Self {
         DomainError::Validation { field, code }
+    }
+
+    /// Wraps an internal (non-user) error.
+    pub fn internal(err: impl std::fmt::Display) -> Self {
+        DomainError::Internal(err.to_string())
     }
 }

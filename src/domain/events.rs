@@ -1,0 +1,677 @@
+//! Event lifecycle: `create_event`, `update_event`, `cancel_event`,
+//! `delete_event` – domain functions the API (slice P7) will call. Each
+//! validates input per §5.10.5 `EventInput`, applies the state table of
+//! §5.11.3 and federates per §5.6/§5.4.5.
+//!
+//! Spec: §5.11.3 Event lifecycle, §5.10.5 EventInput, §5.10.6 Error codes,
+//! §5.6 Delivery, §5.11.6 Locations
+
+use crate::config::Config;
+use crate::db::events::{find_event_by_uuid, list_due_federation_events};
+use crate::db::models::{Actor, Event};
+use crate::domain::category::Category;
+use crate::domain::dates::{local_midnight_utc, parse_timezone};
+use crate::domain::error::{DomainError, DomainResult};
+use crate::domain::text::{validate_description, validate_location_name};
+use crate::federation::objects::event_object;
+use crate::federation::FedData;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+
+/// Maximum event duration: 14 days (§5.11.3).
+///
+/// Spec: §5.11.3
+pub const MAX_DURATION_DAYS: i64 = 14;
+
+/// Coalescing delay for `Update{Event}`: `federate_after = now + 60 s`
+/// (§5.11.3). Overridable in tests via `AppState`.
+///
+/// Spec: §5.11.3
+pub const FEDERATE_AFTER_SECS: u64 = 60;
+
+/// Input for create/update, per §5.10.5 `EventInput`. On update, `None`
+/// fields are unchanged; `Some("")` clears a text field to NULL. `status` is
+/// PATCH-only (`scheduled` or `postponed`).
+///
+/// Spec: §5.10.5 EventInput
+#[derive(Debug, Clone, Default)]
+pub struct EventInput {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// `None` = inherit the club's category.
+    pub category: Option<String>,
+    pub all_day: Option<bool>,
+    /// `YYYY-MM-DDTHH:MM` (timed) or `YYYY-MM-DD` (all-day), in `timezone`.
+    pub start_local: Option<String>,
+    pub end_local: Option<String>,
+    /// IANA name, default `[instance] timezone`.
+    pub timezone: Option<String>,
+    pub location_name: Option<String>,
+    pub street: Option<String>,
+    pub postal_code: Option<String>,
+    pub locality: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    /// PATCH only: `scheduled` or `postponed`.
+    pub status: Option<String>,
+}
+
+/// Generates a UUID v4 (immutable object id, §5.4.5).
+///
+/// Spec: §5.4.5 (UUID v4)
+pub fn new_uuid() -> String {
+    let mut bytes = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // variant 1
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    )
+}
+
+/// RFC 3339 UTC now (storage convention §5.3).
+fn now_utc() -> DateTime<Utc> {
+    Utc::now()
+}
+
+fn now_str() -> String {
+    now_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Adds seconds to an RFC 3339 timestamp (falls back to now on a parse error).
+fn add_seconds(rfc3339: &str, secs: i64) -> String {
+    let parsed = DateTime::parse_from_rfc3339(rfc3339)
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_else(|_| now_utc());
+    (parsed + chrono::Duration::seconds(secs))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
+/// Strictly increasing `updated` (§5.4.3: every `Update` carries an `updated`
+/// strictly greater than the previous one).
+///
+/// Spec: §5.4.3 Rules [Conv: Mastodon]
+fn next_updated(previous: &Option<String>) -> String {
+    let mut updated = now_utc();
+    if let Some(old) = previous {
+        if let Ok(old) = DateTime::parse_from_rfc3339(old) {
+            if updated <= old.with_timezone(&Utc) {
+                updated = old.with_timezone(&Utc) + chrono::Duration::seconds(1);
+            }
+        }
+    }
+    updated.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Loads the event and checks the club/event state (§5.11.3): suspended club
+/// → `forbidden`; deleted event → `gone`; missing or another club's event →
+/// `not_found` (§5.10.6: 404, no information leak).
+///
+/// Spec: §5.11.3 (state table), §5.11.5, §5.10.6
+async fn load_live_event(data: &FedData, club: &Actor, uuid: &str) -> DomainResult<Event> {
+    if club.status == "suspended" {
+        return Err(DomainError::Forbidden);
+    }
+    let event = find_event_by_uuid(&data.db, uuid)
+        .await
+        .map_err(DomainError::internal)?
+        .ok_or(DomainError::NotFound)?;
+    if event.deleted.is_some() {
+        return Err(DomainError::Gone);
+    }
+    if event.actor_id != club.id {
+        return Err(DomainError::NotFound);
+    }
+    Ok(event)
+}
+
+/// Validates `name` (§5.4.3/§5.10.5: 3–200 characters, no `<`/`>`).
+///
+/// Spec: §5.4.3 Rules, §5.10.5, §5.10.6 field codes
+pub fn validate_name(name: &str) -> DomainResult<()> {
+    let len = name.chars().count();
+    if len < 3 {
+        return Err(DomainError::validation("name", "too_short"));
+    }
+    if len > 200 {
+        return Err(DomainError::validation("name", "too_long"));
+    }
+    if name.contains('<') || name.contains('>') {
+        return Err(DomainError::validation("name", "invalid_format"));
+    }
+    Ok(())
+}
+
+/// Validates a postal code (5 digits) (§5.10.5 `Address.postal_code`).
+///
+/// Spec: §5.10.5 Address
+fn validate_postal_code(pc: &str) -> DomainResult<()> {
+    if pc.chars().count() == 5 && pc.chars().all(|c| c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(DomainError::validation(
+            "address.postal_code",
+            "invalid_format",
+        ))
+    }
+}
+
+/// Validates lat/lon: both or none (`incomplete_location`), inside
+/// `[instance] bbox` (`outside_region`), rounded to 6 decimals (§5.11.6).
+///
+/// Spec: §5.11.6, §5.10.5 Location, §5.10.6
+fn validate_coordinates(
+    config: &Config,
+    lat: Option<f64>,
+    lon: Option<f64>,
+) -> DomainResult<(Option<f64>, Option<f64>)> {
+    match (lat, lon) {
+        (None, None) => Ok((None, None)),
+        (Some(lat), Some(lon)) => {
+            let [min_lon, min_lat, max_lon, max_lat] = config.instance.bbox;
+            if !(min_lon..=max_lon).contains(&lon) || !(min_lat..=max_lat).contains(&lat) {
+                return Err(DomainError::validation("location", "outside_region"));
+            }
+            Ok((
+                Some((lat * 1e6).round() / 1e6),
+                Some((lon * 1e6).round() / 1e6),
+            ))
+        }
+        _ => Err(DomainError::validation("location", "incomplete_location")),
+    }
+}
+
+/// Parses a local datetime (`YYYY-MM-DDTHH:MM`) or date (`YYYY-MM-DD`) in `tz`.
+/// DST gap → `invalid_local_time`; ambiguous → earlier instant (§5.10.5).
+///
+/// Spec: §5.10.5 EventInput times, §5.10.6 `invalid_local_time`
+fn parse_local(
+    input: &str,
+    all_day: bool,
+    tz: &chrono_tz::Tz,
+    field: &'static str,
+) -> DomainResult<DateTime<Utc>> {
+    if all_day {
+        let date = NaiveDate::parse_from_str(input, "%Y-%m-%d")
+            .map_err(|_| DomainError::validation(field, "invalid_format"))?;
+        local_midnight_utc(date, tz)
+            .map_err(|_| DomainError::validation(field, "invalid_local_time"))
+    } else {
+        let naive = NaiveDateTime::parse_from_str(input, "%Y-%m-%dT%H:%M")
+            .map_err(|_| DomainError::validation(field, "invalid_format"))?;
+        match tz.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => Ok(dt.with_timezone(&Utc)),
+            chrono::LocalResult::Ambiguous(earliest, _) => Ok(earliest.with_timezone(&Utc)), // earlier instant
+            chrono::LocalResult::None => Err(DomainError::validation(field, "invalid_local_time")), // DST gap
+        }
+    }
+}
+
+/// Resolves and validates the time fields after merging `input` over `event`
+/// (update) or the defaults (create): `end_local` after `start_local`
+/// (`end_before_start`), at most 14 days (`too_long_duration`), start not in
+/// the past on create (`start_in_past`). All-day events are stored as local
+/// midnight of the first day and local midnight **after** the last day
+/// (exclusive), in `timezone` converted to UTC (§5.3).
+///
+/// Spec: §5.10.5 EventInput rules, §5.3 (all-day storage), §5.11.3
+#[allow(clippy::type_complexity)]
+fn resolve_times(
+    config: &Config,
+    existing: Option<&Event>,
+    input: &EventInput,
+    is_create: bool,
+) -> DomainResult<(String, Option<String>, bool, String)> {
+    let all_day = input
+        .all_day
+        .unwrap_or(existing.map(|e| e.all_day).unwrap_or(false));
+    let timezone = match input.timezone.clone() {
+        Some(tz) => tz,
+        None => existing
+            .map(|e| e.timezone.clone())
+            .unwrap_or_else(|| config.instance.timezone.clone()),
+    };
+    let tz = parse_timezone(&timezone)?;
+
+    let start_str = input
+        .start_local
+        .clone()
+        .or_else(|| existing.map(|e| e.start_time.clone()))
+        .ok_or(DomainError::validation("start_local", "required"))?;
+    // On create, start_local is a local time from the input; on update
+    // without a new start it is the stored UTC timestamp (has a 'Z' suffix).
+    let start = if is_create || input.start_local.is_some() {
+        parse_local(&start_str, all_day, &tz, "start_local")?
+    } else {
+        chrono::DateTime::parse_from_rfc3339(&start_str)
+            .map(|d| d.with_timezone(&Utc))
+            .map_err(|_| DomainError::validation("start_local", "invalid_format"))?
+    };
+
+    let end = match &input.end_local {
+        Some(e) if !e.is_empty() => Some(parse_local(e, all_day, &tz, "end_local")?),
+        Some(_) => None, // empty string clears the end
+        None => match existing.and_then(|e| e.end_time.clone()) {
+            Some(e) => Some(
+                chrono::DateTime::parse_from_rfc3339(&e)
+                    .map(|d| d.with_timezone(&Utc))
+                    .map_err(|_| DomainError::validation("end_local", "invalid_format"))?,
+            ),
+            None => None,
+        },
+    };
+
+    if let Some(end) = end {
+        if end < start {
+            return Err(DomainError::validation("end_local", "end_before_start"));
+        }
+        if (end - start).num_days() > MAX_DURATION_DAYS {
+            return Err(DomainError::validation("end_local", "too_long_duration"));
+        }
+    }
+    if is_create && start < now_utc() {
+        return Err(DomainError::validation("start_local", "start_in_past"));
+    }
+
+    // All-day storage (§5.3): local midnight of the first day and local
+    // midnight after the last day (exclusive); `end_local` is an inclusive
+    // date (§5.10.5).
+    let (start_stored, end_stored) = if all_day {
+        let start_date = start.with_timezone(&tz).date_naive();
+        let last_day = match end {
+            Some(e) => e.with_timezone(&tz).date_naive(),
+            None => start_date,
+        };
+        let after_last_day = last_day
+            .succ_opt()
+            .ok_or(DomainError::validation("end_local", "invalid_format"))?;
+        let start_utc = local_midnight_utc(start_date, &tz)
+            .map_err(|_| DomainError::validation("start_local", "invalid_local_time"))?;
+        let end_utc = local_midnight_utc(after_last_day, &tz)
+            .map_err(|_| DomainError::validation("end_local", "invalid_local_time"))?;
+        (start_utc, Some(end_utc))
+    } else {
+        (start, end)
+    };
+
+    Ok((
+        start_stored.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        end_stored.map(|e| e.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        all_day,
+        timezone,
+    ))
+}
+
+/// Validates the scalar input fields (name, description, category, location
+/// name, address, coordinates).
+///
+/// Spec: §5.10.5 EventInput, §5.11.4 (limits), §5.11.6, §5.9.6
+fn validate_fields(config: &Config, input: &EventInput) -> DomainResult<()> {
+    if let Some(name) = &input.name {
+        validate_name(name)?;
+    }
+    if let Some(desc) = &input.description {
+        validate_description(desc)?;
+    }
+    if let Some(cat) = &input.category {
+        if !cat.is_empty() && Category::from_slug(cat).is_none() {
+            return Err(DomainError::validation("category", "invalid_choice"));
+        }
+    }
+    if let Some(loc) = &input.location_name {
+        validate_location_name(loc)?;
+    }
+    if let Some(pc) = &input.postal_code {
+        if !pc.is_empty() {
+            validate_postal_code(pc)?;
+        }
+    }
+    validate_coordinates(config, input.lat, input.lon)?;
+    Ok(())
+}
+
+/// The coalescing delay in seconds (default 60, §5.11.3; tests lower it via
+/// `AppState`).
+///
+/// Spec: §5.11.3
+fn coalesce_secs(data: &FedData) -> i64 {
+    use std::sync::atomic::Ordering;
+    data.federation_coalesce_secs.load(Ordering::Relaxed) as i64
+}
+
+/// Creates an event for `club` and federates `Create{Event}` (id
+/// `{event id}#create`) to the club followers plus the relay `Announce` (id
+/// `{base_url}/relay/announces/{uuid}`) to the relay followers.
+///
+/// Spec: §5.11.3 (create row), §5.6 (Create{Event} + relay Announce), §5.4.5
+pub async fn create_event(data: &FedData, club: &Actor, input: &EventInput) -> DomainResult<Event> {
+    if club.status != "active" {
+        // pending/rejected/suspended clubs cannot create events (§5.10.5,
+        // §5.11.5).
+        return Err(DomainError::Forbidden);
+    }
+    validate_fields(&data.config, input)?;
+    let name = input
+        .name
+        .clone()
+        .ok_or(DomainError::validation("name", "required"))?;
+    let (start_time, end_time, all_day, timezone) = resolve_times(&data.config, None, input, true)?;
+
+    let uuid = new_uuid();
+    let now = now_str();
+    let event = sqlx::query_as::<_, Event>(
+        "INSERT INTO event (uuid, actor_id, name, content, category, start_time, end_time, timezone, all_day, status, location_name, street, postal_code, locality, lat, lon, published)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?)
+         RETURNING *",
+    )
+    .bind(&uuid)
+    .bind(club.id)
+    .bind(&name)
+    .bind(input.description.clone().unwrap_or_default())
+    .bind(input.category.clone().filter(|c| !c.is_empty()))
+    .bind(&start_time)
+    .bind(&end_time)
+    .bind(&timezone)
+    .bind(all_day)
+    .bind(input.location_name.clone().filter(|s| !s.is_empty()))
+    .bind(input.street.clone().filter(|s| !s.is_empty()))
+    .bind(input.postal_code.clone().filter(|s| !s.is_empty()))
+    .bind(input.locality.clone().filter(|s| !s.is_empty()))
+    .bind(input.lat)
+    .bind(input.lon)
+    .bind(&now)
+    .fetch_one(&data.db)
+    .await
+    .map_err(DomainError::internal)?;
+    federate_create(data, club, &event).await?;
+    Ok(event)
+}
+
+/// Federates `Create{Event}` to the club followers and the relay `Announce`
+/// to the relay followers.
+///
+/// Spec: §5.11.3, §5.6 (recipients), §5.5.3
+async fn federate_create(data: &FedData, club: &Actor, event: &Event) -> DomainResult<()> {
+    let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+    let object = event_object(event, club, &data.config).map_err(DomainError::internal)?;
+    let object_value =
+        serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
+    let create = crate::federation::activities::create_activity(club, &event_ap_id, &object_value);
+    crate::federation::activities::enqueue_activity(data, club, &create, club.id)
+        .await
+        .map_err(DomainError::internal)?;
+    // Relay Announce to the relay followers (§5.6).
+    if let Some(relay) = crate::db::actors::find_actor_by_slug(&data.db, "relay")
+        .await
+        .map_err(DomainError::internal)?
+    {
+        let announce = crate::federation::activities::announce_activity(
+            &relay,
+            &data.config.base_url(),
+            &event.uuid,
+            &event_ap_id,
+        );
+        crate::federation::activities::enqueue_activity(data, &relay, &announce, relay.id)
+            .await
+            .map_err(DomainError::internal)?;
+    }
+    Ok(())
+}
+
+/// Updates an event (merge of changed fields), validates per §5.10.5, applies
+/// the state table, sets `sequence + 1`, a strictly increasing `updated` and
+/// `federate_after = now + coalesce` (§5.11.3). Postponing (status
+/// `postponed` with a new start) stores `previous_start_time` once (FEP-8a8e).
+///
+/// Spec: §5.11.3 (edit/postpone row), §5.10.5, §5.4.3 (postponing)
+pub async fn update_event(
+    data: &FedData,
+    club: &Actor,
+    uuid: &str,
+    input: &EventInput,
+) -> DomainResult<Event> {
+    let mut event = load_live_event(data, club, uuid).await?;
+    if event.status == "cancelled" {
+        return Err(DomainError::InvalidState); // cancelled: only delete (§5.11.3)
+    }
+    validate_fields(&data.config, input)?;
+    if let Some(status) = &input.status {
+        if !matches!(status.as_str(), "scheduled" | "postponed") {
+            return Err(DomainError::validation("status", "invalid_choice"));
+        }
+    }
+
+    let (start_time, end_time, all_day, timezone) =
+        resolve_times(&data.config, Some(&event), input, false)?;
+
+    // Postponing: store the originally announced start once (§5.4.3).
+    let previous_start_time = if input.status.as_deref() == Some("postponed")
+        && input.start_local.is_some()
+        && event.previous_start_time.is_none()
+    {
+        Some(event.start_time.clone())
+    } else {
+        event.previous_start_time.clone()
+    };
+
+    let updated = next_updated(&event.updated);
+    let sequence = event.sequence + 1;
+    let status = input.status.clone().unwrap_or_else(|| event.status.clone());
+    let federate_after = add_seconds(&now_str(), coalesce_secs(data));
+
+    let new_name = input.name.clone().unwrap_or_else(|| event.name.clone());
+    let new_content = input
+        .description
+        .clone()
+        .unwrap_or_else(|| event.content.clone());
+
+    sqlx::query(
+        "UPDATE event SET name = ?, content = ?, category = ?, start_time = ?, end_time = ?,
+            previous_start_time = ?, timezone = ?, all_day = ?, status = ?,
+            location_name = ?, street = ?, postal_code = ?, locality = ?, lat = ?, lon = ?,
+            sequence = ?, updated = ?, federate_after = ?
+         WHERE uuid = ?",
+    )
+    .bind(&new_name)
+    .bind(&new_content)
+    .bind(
+        input
+            .category
+            .clone()
+            .map(|c| if c.is_empty() { None } else { Some(c) })
+            .unwrap_or(event.category.clone()),
+    )
+    .bind(&start_time)
+    .bind(&end_time)
+    .bind(&previous_start_time)
+    .bind(&timezone)
+    .bind(all_day)
+    .bind(&status)
+    .bind(
+        input
+            .location_name
+            .clone()
+            .map(|s| if s.is_empty() { None } else { Some(s) })
+            .unwrap_or(event.location_name.clone()),
+    )
+    .bind(
+        input
+            .street
+            .clone()
+            .map(|s| if s.is_empty() { None } else { Some(s) })
+            .unwrap_or(event.street.clone()),
+    )
+    .bind(
+        input
+            .postal_code
+            .clone()
+            .map(|s| if s.is_empty() { None } else { Some(s) })
+            .unwrap_or(event.postal_code.clone()),
+    )
+    .bind(
+        input
+            .locality
+            .clone()
+            .map(|s| if s.is_empty() { None } else { Some(s) })
+            .unwrap_or(event.locality.clone()),
+    )
+    .bind(input.lat.or(event.lat))
+    .bind(input.lon.or(event.lon))
+    .bind(sequence)
+    .bind(&updated)
+    .bind(&federate_after)
+    .bind(uuid)
+    .execute(&data.db)
+    .await
+    .map_err(DomainError::internal)?;
+
+    event = find_event_by_uuid(&data.db, uuid)
+        .await
+        .map_err(DomainError::internal)?
+        .ok_or(DomainError::NotFound)?;
+    Ok(event)
+}
+
+/// Cancels an event (`status = cancelled`, `sequence + 1`, `federate_after`) –
+/// not allowed on an already ended or already cancelled event (§5.11.3).
+/// Cancellation is federated as `Update` with `CANCELLED`, never `Delete`
+/// (§5.6).
+///
+/// Spec: §5.11.3 (cancel row, state table), §5.6 (cancellation shape)
+pub async fn cancel_event(data: &FedData, club: &Actor, uuid: &str) -> DomainResult<Event> {
+    let event = load_live_event(data, club, uuid).await?;
+    if event.status == "cancelled" {
+        return Err(DomainError::InvalidState);
+    }
+    // A past event (ended) may not be cancelled (§5.11.3).
+    let end = event
+        .end_time
+        .clone()
+        .unwrap_or_else(|| event.start_time.clone());
+    let ended = chrono::DateTime::parse_from_rfc3339(&end)
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_else(|_| now_utc());
+    if ended < now_utc() {
+        return Err(DomainError::InvalidState);
+    }
+    let updated = next_updated(&event.updated);
+    let sequence = event.sequence + 1;
+    let federate_after = add_seconds(&now_str(), coalesce_secs(data));
+    sqlx::query(
+        "UPDATE event SET status = 'cancelled', sequence = ?, updated = ?, federate_after = ? WHERE uuid = ?",
+    )
+    .bind(sequence)
+    .bind(&updated)
+    .bind(&federate_after)
+    .bind(uuid)
+    .execute(&data.db)
+    .await
+    .map_err(DomainError::internal)?;
+    find_event_by_uuid(&data.db, uuid)
+        .await
+        .map_err(DomainError::internal)?
+        .ok_or(DomainError::NotFound)
+}
+
+/// Deletes an event: `deleted = now`, content cleared, and `Delete` with a
+/// `Tombstone` (id `{event id}#delete`) is federated to club followers **and**
+/// relay followers (§5.6). Afterwards `GET /e/{uuid}` answers `410` (§5.2).
+///
+/// Spec: §5.11.3 (delete row), §5.6 (Delete shape, recipients), §5.8 AC-13
+pub async fn delete_event(data: &FedData, club: &Actor, uuid: &str) -> DomainResult<()> {
+    let event = load_live_event(data, club, uuid).await?;
+    let now = now_str();
+    sqlx::query("UPDATE event SET deleted = ?, content = '', updated = ? WHERE uuid = ?")
+        .bind(&now)
+        .bind(&now)
+        .bind(uuid)
+        .execute(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
+
+    let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+    let delete = crate::federation::activities::delete_activity(club, &event_ap_id, &now);
+    // Club followers and relay followers (§5.6).
+    crate::federation::activities::enqueue_activity(data, club, &delete, club.id)
+        .await
+        .map_err(DomainError::internal)?;
+    if let Some(relay) = crate::db::actors::find_actor_by_slug(&data.db, "relay")
+        .await
+        .map_err(DomainError::internal)?
+    {
+        crate::federation::activities::enqueue_activity(data, &relay, &delete, relay.id)
+            .await
+            .map_err(DomainError::internal)?;
+    }
+    Ok(())
+}
+
+/// Sends one `Update{Event}` (id `{event id}#update-{sequence}`) per due event
+/// (`federate_after <= now`), coalescing edits, and clears `federate_after`.
+/// Called by the delivery worker each poll.
+///
+/// Spec: §5.11.3 (edit row, coalescing), §5.6
+pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
+    let now = now_str();
+    let events = list_due_federation_events(&data.db, &now, 100)
+        .await
+        .map_err(DomainError::internal)?;
+    let mut sent = 0;
+    for event in events {
+        let club = match crate::db::actors::find_actor_by_id(&data.db, event.actor_id).await {
+            Ok(Some(c)) => c,
+            _ => continue,
+        };
+        let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+        let object = event_object(&event, &club, &data.config).map_err(DomainError::internal)?;
+        let object_value =
+            serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
+        let update = crate::federation::activities::update_activity(
+            &club,
+            &event_ap_id,
+            event.sequence,
+            &object_value,
+        );
+        crate::federation::activities::enqueue_activity(data, &club, &update, club.id)
+            .await
+            .map_err(DomainError::internal)?;
+        sqlx::query("UPDATE event SET federate_after = NULL WHERE uuid = ?")
+            .bind(&event.uuid)
+            .execute(&data.db)
+            .await
+            .map_err(DomainError::internal)?;
+        sent += 1;
+    }
+    Ok(sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uuid_v4_format() {
+        let uuid = new_uuid();
+        assert_eq!(uuid.len(), 36);
+        assert_eq!(uuid.chars().nth(14), Some('4'));
+        assert!(matches!(uuid.chars().nth(19), Some('8' | '9' | 'a' | 'b')));
+        assert_ne!(new_uuid(), uuid);
+    }
+
+    #[test]
+    fn name_rules() {
+        assert!(validate_name("ab").is_err());
+        assert!(validate_name(&"x".repeat(201)).is_err());
+        assert!(validate_name("a<b").is_err());
+        assert!(validate_name("Sommerfest 2027").is_ok());
+    }
+
+    #[test]
+    fn postal_code_rules() {
+        assert!(validate_postal_code("66123").is_ok());
+        assert!(validate_postal_code("6612").is_err());
+        assert!(validate_postal_code("abcde").is_err());
+    }
+}

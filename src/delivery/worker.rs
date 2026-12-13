@@ -182,6 +182,11 @@ pub async fn run(federation: FederationConfig<AppState>) {
         let ms = federation.delivery_poll_ms.load(Ordering::Relaxed);
         tokio::time::sleep(Duration::from_millis(ms)).await;
         let data = federation.to_request_data();
+        // Coalesced event updates first (§5.11.3): enqueue Update{Event} for
+        // due events, then deliver everything that is due.
+        if let Err(err) = crate::domain::events::process_due_federation(&data).await {
+            tracing::warn!(%err, "federation coalescing run failed");
+        }
         match process_due_jobs(&data).await {
             Ok(0) => {}
             Ok(sent) => tracing::debug!(sent, "deliveries processed"),

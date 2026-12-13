@@ -375,13 +375,50 @@ async fn ac17_openapi_document_lists_implemented_routes() {
     todo!("write together with the feature (spec §5.10.1)");
 }
 
-/// AC-18: Browser requests to /v, /e, /n get 303 to the configured web UI URL.
+/// AC-18: A browser request (no AS2 `Accept`) to `/v/{slug}` gets
+/// `303 See Other` to the configured web UI club URL (`[web]`).
+///
+/// Spec: §5.8 AC-18, §5.2 content negotiation, ADR 0009
+#[tokio::test]
+async fn ac18_browser_requests_to_v_slug_are_redirected_to_web_ui() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+
+    // No Accept header (browser default).
+    let response = app.get("/v/tv-musterdorf").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "https://vereine.example/verein/tv-musterdorf"
+    );
+
+    // Explicit HTML Accept is a browser request too.
+    let response = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "https://vereine.example/verein/tv-musterdorf"
+    );
+}
+
+/// AC-18 for `/e/{uuid}` and `/n/{uuid}` – those routes are not built yet.
 ///
 /// Spec: §5.8 AC-18, §5.2
 #[tokio::test]
-#[ignore = "spec §5.8 AC-18 – ADR 0009 redirect not built yet"]
-async fn ac18_browser_requests_are_redirected_to_web_ui() {
-    todo!("write together with the feature (spec §5.2)");
+#[ignore = "spec §5.8 AC-18 – /e/{uuid} and /n/{uuid} not built yet (F-02, F-03)"]
+async fn ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui() {
+    todo!(
+        "GET /e/{{uuid}} and /n/{{uuid}} without AS2 Accept → 303 to the [web] \
+         event/note templates (§5.2)"
+    );
 }
 
 /// AC-19: Registration creates an invisible pending club; verification notifies the admin; approval activates; rejection sets rejected.

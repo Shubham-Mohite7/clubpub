@@ -204,15 +204,16 @@ async fn actor_fetch_redirects_browsers_to_web_ui() {
     }
 }
 
-/// Spec: §5.2 – 404 for unknown, pending and suspended clubs on `/v/{slug}`.
+/// Spec: §5.2 status table – unknown, pending and rejected clubs answer 404
+/// for AS2 and browser requests alike.
 #[tokio::test]
-async fn actor_fetch_returns_404_for_unknown_pending_suspended() {
+async fn actor_fetch_returns_404_for_unknown_pending_rejected() {
     let app = common::app().await;
     app.insert_club("pending-club", "Pending", "pending").await;
-    app.insert_club("suspended-club", "Suspended", "suspended")
+    app.insert_club("rejected-club", "Rejected", "rejected")
         .await;
 
-    for slug in ["doesnotexist", "pending-club", "suspended-club"] {
+    for slug in ["doesnotexist", "pending-club", "rejected-club"] {
         for accept in [None, Some(ACTIVITY_JSON)] {
             let mut request = axum::http::Request::get(format!("/v/{slug}"))
                 .body(axum::body::Body::empty())
@@ -225,6 +226,47 @@ async fn actor_fetch_returns_404_for_unknown_pending_suspended() {
             let response = app.request(request).await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{slug}");
         }
+    }
+}
+
+/// Spec: §5.2 status table – a suspended or deleted club answers AS2
+/// requests with `410 Gone` and a `Tombstone` (`id`, `formerType: "Group"`),
+/// browser requests with `303` to the web UI (the UI shows a notice).
+/// [Conv: Mobilizon re-fetches and deletes its copy only on 410/404]
+#[tokio::test]
+async fn actor_fetch_returns_410_tombstone_for_suspended_and_deleted() {
+    let app = common::app().await;
+    app.insert_club("suspended-club", "Suspended", "suspended")
+        .await;
+    app.insert_club("deleted-club", "Deleted", "deleted").await;
+
+    for slug in ["suspended-club", "deleted-club"] {
+        // AS2 request → 410 with Tombstone.
+        let response = app
+            .request(
+                axum::http::Request::get(format!("/v/{slug}"))
+                    .header(header::ACCEPT, ACTIVITY_JSON)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::GONE, "{slug}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/activity+json"
+        );
+        let tombstone = common::body_json(response).await;
+        assert_eq!(tombstone["type"], "Tombstone");
+        assert_eq!(tombstone["id"], format!("https://{DOMAIN}/v/{slug}"));
+        assert_eq!(tombstone["formerType"], "Group");
+
+        // Browser request → 303 to the web UI.
+        let response = app.get(&format!("/v/{slug}")).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{slug}");
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("https://{DOMAIN}/verein/{slug}")
+        );
     }
 }
 

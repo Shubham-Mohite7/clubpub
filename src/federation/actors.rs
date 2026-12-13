@@ -2,17 +2,17 @@
 //!
 //! Spec: §5.2 URL scheme, §5.4 Outgoing objects
 
-use crate::db::actors::find_active_actor_by_slug;
+use crate::db::actors::find_actor_by_slug;
 use crate::db::models::Actor;
 use crate::error::{Error, Result};
 use crate::federation::{FedData, ACTIVITY_JSON};
 use activitypub_federation::http_signatures::{generate_actor_keypair, Keypair};
 use activitypub_federation::kinds::actor::{ApplicationType, GroupType};
-use activitypub_federation::kinds::object::PlaceType;
+use activitypub_federation::kinds::object::{PlaceType, TombstoneType};
 use activitypub_federation::protocol::context::WithContext;
 use activitypub_federation::protocol::public_key::PublicKey;
 use axum::extract::Path;
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -76,13 +76,15 @@ pub struct Relay {
     pub public_key: PublicKey,
 }
 
-/// `GET /v/{slug}` – club as AS2 JSON or, for browsers, `303 See Other` to
-/// the web UI (spec §5.2 [Spec 3.2], ADR 0009: the backend serves no HTML).
-/// Also dispatches `GET /v/{slug}.ics` and `GET /v/{slug}.rss` to the feeds,
-/// because axum 0.7 route patterns cannot match segment suffixes.
-/// 404 unless the club is `active` (status table of §5.2 comes with AC-18).
+/// `GET /v/{slug}` – club per the status table of spec §5.2 [Spec 3.2]:
+/// AS2 `Accept` → `200` Group JSON for an active club, `410` with `Tombstone`
+/// for suspended/deleted; any other `Accept` → `303 See Other` to the web
+/// UI club URL (ADR 0009: the backend serves no HTML); unknown, pending or
+/// rejected → `404` for both. Also dispatches `GET /v/{slug}.ics` and
+/// `GET /v/{slug}.rss` to the feeds, because axum 0.7 route patterns cannot
+/// match segment suffixes.
 ///
-/// Spec: §5.2 URL scheme, §5.4 Outgoing objects – club
+/// Spec: §5.2 URL scheme (AC-18), §5.4 Outgoing objects – club
 pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -> Result<Response> {
     if let Some(slug) = slug.strip_suffix(".ics") {
         return crate::web::routes::club_ical(slug, &data).await;
@@ -90,22 +92,67 @@ pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -
     if let Some(slug) = slug.strip_suffix(".rss") {
         return crate::web::routes::club_rss(slug, &data).await;
     }
-    let actor = find_active_actor_by_slug(&data.db, &slug)
+    let actor = find_actor_by_slug(&data.db, &slug)
         .await?
         .ok_or(Error::NotFound)?;
-    if accepts_activity_json(&headers) {
-        let group = group_from_actor(&actor, &data.config)?;
-        // @context per spec §5.4: AS2 plus the security context for publicKey.
-        let context = serde_json::json!([
-            "https://www.w3.org/ns/activitystreams",
-            "https://w3id.org/security/v1"
-        ]);
-        crate::federation::json_response(&WithContext::new(group, context), ACTIVITY_JSON)
-    } else {
-        // ADR 0009: browsers get 303 to the web UI club page ([web] club).
-        // (In axum 0.7, `Redirect::to` is 303 See Other.)
-        Ok(Redirect::to(&data.config.web_club_url(&actor.slug)).into_response())
+    match actor.status.as_str() {
+        "active" => {
+            if accepts_activity_json(&headers) {
+                let group = group_from_actor(&actor, &data.config)?;
+                // @context per spec §5.4: AS2 plus the security context for publicKey.
+                let context = serde_json::json!([
+                    "https://www.w3.org/ns/activitystreams",
+                    "https://w3id.org/security/v1"
+                ]);
+                crate::federation::json_response(&WithContext::new(group, context), ACTIVITY_JSON)
+            } else {
+                // ADR 0009: browsers get 303 to the web UI club page
+                // ([web] club). (In axum 0.7, `Redirect::to` is 303.)
+                Ok(Redirect::to(&data.config.web_club_url(&actor.slug)).into_response())
+            }
+        }
+        "suspended" | "deleted" => {
+            if accepts_activity_json(&headers) {
+                tombstone_response(&actor)
+            } else {
+                Ok(Redirect::to(&data.config.web_club_url(&actor.slug)).into_response())
+            }
+        }
+        // pending, rejected → 404 for AS2 and browser alike (§5.2).
+        _ => Err(Error::NotFound),
     }
+}
+
+/// AS2 `Tombstone` for a suspended or deleted club, answered with
+/// `410 Gone` and `Content-Type: application/activity+json`.
+/// [Conv: Mobilizon re-fetches a deleted object and deletes its copy only
+/// on 410/404]. `deleted` is omitted: the actor row keeps no deletion
+/// timestamp.
+///
+/// Spec: §5.2 status table
+fn tombstone_response(actor: &Actor) -> Result<Response> {
+    #[derive(Serialize)]
+    struct Tombstone {
+        #[serde(rename = "type")]
+        kind: TombstoneType,
+        id: String,
+        #[serde(rename = "formerType")]
+        former_type: &'static str,
+    }
+    let tombstone = Tombstone {
+        kind: TombstoneType::Tombstone,
+        id: actor.ap_id.clone(),
+        former_type: "Group",
+    };
+    let mut response = crate::federation::json_response(
+        &WithContext::new(
+            tombstone,
+            serde_json::json!("https://www.w3.org/ns/activitystreams"),
+        ),
+        ACTIVITY_JSON,
+    )?;
+    *response.status_mut() = StatusCode::GONE;
+    Ok(response)
 }
 
 /// Content negotiation per spec §5.2 [Spec 3.2]: AS2 JSON if the `Accept`

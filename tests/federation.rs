@@ -333,6 +333,44 @@ async fn collections_return_404_for_unknown_or_pending_club() {
     }
 }
 
+/// Spec: §5.2 NodeInfo [Conv] – `/.well-known/nodeinfo` links to the 2.1
+/// document on our own domain.
+#[tokio::test]
+async fn nodeinfo_well_known_links_to_2_1_document() {
+    let app = common::app().await;
+    let response = app.get("/.well-known/nodeinfo").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc = common::body_json(response).await;
+    let link = &doc["links"][0];
+    assert_eq!(
+        link["rel"],
+        "http://nodeinfo.diaspora.software/ns/schema/2.1"
+    );
+    assert_eq!(link["href"], format!("https://{DOMAIN}/nodeinfo/2.1"));
+}
+
+/// Spec: §5.2 NodeInfo 2.1 [Conv] – software name `clubpub`, version of the
+/// binary, protocol `activitypub`, `openRegistrations: false`, user count =
+/// active clubs.
+#[tokio::test]
+async fn nodeinfo_2_1_document_shape() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_club("pending-club", "Pending", "pending").await;
+
+    let response = app.get("/nodeinfo/2.1").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc = common::body_json(response).await;
+    assert_eq!(doc["version"], "2.1");
+    assert_eq!(doc["software"]["name"], "clubpub");
+    assert_eq!(doc["software"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(doc["protocols"], serde_json::json!(["activitypub"]));
+    assert_eq!(doc["openRegistrations"], false);
+    // Only the active club counts.
+    assert_eq!(doc["usage"]["users"]["total"], 1);
+}
+
 /// Spec: §5.4 – `location` as `Place` only if lat/lon exist.
 #[tokio::test]
 async fn actor_without_coordinates_has_no_location() {

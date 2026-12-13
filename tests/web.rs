@@ -97,8 +97,6 @@ async fn stubs_return_501() {
         "/n/00000000-0000-0000-0000-000000000000",
         "/termine.ics",
         "/karte.geojson",
-        "/.well-known/nodeinfo",
-        "/nodeinfo/2.1",
     ] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");

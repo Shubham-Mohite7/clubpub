@@ -2081,7 +2081,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 5);
+    assert_eq!(versions.len(), 6); // migrations 1–6
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await

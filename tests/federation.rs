@@ -226,7 +226,7 @@ async fn group_object_attachment_property_values() {
         // Plain-text source (§5.3); HTML is generated and escaped on output.
         summary: Some("Turnen & Handball <Kinder>"),
         category: Some("sports"),
-        legal_form: Some("ev"),
+        legal_form: Some("registered"),
         register_nr: Some("VR 1234"),
         register_court: Some("AG Saarbrücken"),
         website: Some("https://tv-musterdorf.example"),

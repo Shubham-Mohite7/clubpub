@@ -193,9 +193,96 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(col, "default_timezone");
-        assert_eq!(default.as_deref(), Some("'Europe/Berlin'"));
+        // §5.14: migration 6 changed the column default to the neutral 'UTC'.
+        assert_eq!(default.as_deref(), Some("'UTC'"));
 
         // Foreign keys still work after the rebuild.
+        let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(fk.is_empty(), "foreign key violations: {fk:?}");
+    }
+
+    /// Spec: §5.14 (revision 4, ADR 0017) – migration 6 maps
+    /// `legal_form` `ev`→`registered`, `nev`→`unregistered`, updates the
+    /// CHECK (table rebuild) and sets the neutral `instance.default_timezone`
+    /// column default to 'UTC', without losing rows.
+    #[tokio::test]
+    async fn migration6_legal_form_region_neutral_keeps_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        let mut conn = pool.acquire().await.unwrap();
+
+        // Apply up to migration 5, then insert actors with the old values.
+        migrator.run_to(20261216000000, &mut *conn).await.unwrap();
+        for (slug, legal_form) in [
+            ("tv-ev", Some("ev")),
+            ("tv-nev", Some("nev")),
+            ("tv-none", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO actor (kind, slug, ap_id, name, status, legal_form, private_key_pem, public_key_pem)
+                 VALUES ('group', ?, ?, ?, 'active', ?, 'PRIVATE', 'PUBLIC')",
+            )
+            .bind(slug)
+            .bind(format!("https://vereine.example/v/{slug}"))
+            .bind(slug)
+            .bind(legal_form)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO instance (id, domain, name) VALUES (1, 'vereine.example', 'X')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // Apply migration 6.
+        migrator.run(&mut *conn).await.unwrap();
+
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT slug, legal_form FROM actor ORDER BY slug")
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("tv-ev".to_owned(), Some("registered".to_owned())),
+                ("tv-nev".to_owned(), Some("unregistered".to_owned())),
+                ("tv-none".to_owned(), None),
+            ]
+        );
+        let (sql,): (String,) =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'actor'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(sql.contains("'registered'"), "{sql}");
+        assert!(!sql.contains("'ev'"), "{sql}");
+        // The new CHECK rejects the old values.
+        assert!(sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, legal_form, private_key_pem, public_key_pem)
+             VALUES ('group', 'x', 'https://x/v/x', 'x', 'active', 'ev', 'P', 'U')"
+        )
+        .execute(&mut *conn)
+        .await
+        .is_err());
+        // instance row survived; column default is the neutral 'UTC'.
+        let (domain,): (String,) = sqlx::query_as("SELECT domain FROM instance WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(domain, "vereine.example");
+        let (_, default): (String, Option<String>) = sqlx::query_as(
+            "SELECT name, dflt_value FROM pragma_table_info('instance') WHERE name = 'default_timezone'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(default.as_deref(), Some("'UTC'"));
         let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
             .fetch_all(&mut *conn)
             .await

@@ -144,11 +144,16 @@ pub fn validate_name(name: &str) -> DomainResult<()> {
     Ok(())
 }
 
-/// Validates a postal code (5 digits) (§5.10.5 `Address.postal_code`).
+/// Validates a postal code: with `[instance] postal_code_pattern` when set
+/// (regex match), otherwise any 1–16 characters (§5.11.6, §5.14).
 ///
-/// Spec: §5.10.5 Address
-fn validate_postal_code(pc: &str) -> DomainResult<()> {
-    if pc.chars().count() == 5 && pc.chars().all(|c| c.is_ascii_digit()) {
+/// Spec: §5.10.5 Address, §5.11.6, §5.14
+pub(crate) fn validate_postal_code(config: &Config, pc: &str) -> DomainResult<()> {
+    let ok = match config.postal_code_regex() {
+        Some(re) => re.is_match(pc),
+        None => (1..=16).contains(&pc.chars().count()),
+    };
+    if ok {
         Ok(())
     } else {
         Err(DomainError::validation(
@@ -327,7 +332,7 @@ fn validate_fields(config: &Config, input: &EventInput) -> DomainResult<()> {
     }
     if let Some(pc) = &input.postal_code {
         if !pc.is_empty() {
-            validate_postal_code(pc)?;
+            validate_postal_code(config, pc)?;
         }
     }
     validate_coordinates(config, input.lat, input.lon)?;
@@ -724,10 +729,30 @@ mod tests {
         assert!(validate_name("Sommerfest 2027").is_ok());
     }
 
+    /// Spec: §5.11.6, §5.14 – with `[instance] postal_code_pattern` the
+    /// regex decides; without it any 1–16 characters pass.
     #[test]
     fn postal_code_rules() {
-        assert!(validate_postal_code("66123").is_ok());
-        assert!(validate_postal_code("6612").is_err());
-        assert!(validate_postal_code("abcde").is_err());
+        let mut config = crate::config::Config {
+            domain: "vereine.example".to_owned(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            data_dir: "/tmp".into(),
+            admin_email: "a@b".to_owned(),
+            debug: false,
+            instance: Default::default(),
+            web: Default::default(),
+            smtp: None,
+            limits: Default::default(),
+        };
+        // No pattern: 1–16 characters.
+        assert!(validate_postal_code(&config, "66123").is_ok());
+        assert!(validate_postal_code(&config, "A1 2BC").is_ok());
+        assert!(validate_postal_code(&config, "").is_err());
+        assert!(validate_postal_code(&config, &"x".repeat(17)).is_err());
+        // With a pattern (e.g. the German pilot's ^[0-9]{5}$).
+        config.instance.postal_code_pattern = Some("^[0-9]{5}$".to_owned());
+        assert!(validate_postal_code(&config, "66123").is_ok());
+        assert!(validate_postal_code(&config, "6612").is_err());
+        assert!(validate_postal_code(&config, "abcde").is_err());
     }
 }

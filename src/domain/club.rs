@@ -34,7 +34,8 @@ pub struct ClubPatch {
     /// §5.9.6 slug; `Some("")` clears to NULL (events then fall back to the
     /// default category).
     pub category: Option<String>,
-    /// `ev` or `nev`.
+    /// `registered` or `unregistered` (§5.14; registration number and
+    /// registry are free text).
     pub legal_form: Option<String>,
     pub register_nr: Option<String>,
     pub register_court: Option<String>,
@@ -106,7 +107,7 @@ fn validate_patch(config: &crate::config::Config, patch: &ClubPatch) -> DomainRe
         }
     }
     if let Some(legal_form) = &patch.legal_form {
-        if !legal_form.is_empty() && !matches!(legal_form.as_str(), "ev" | "nev") {
+        if !legal_form.is_empty() && !matches!(legal_form.as_str(), "registered" | "unregistered") {
             return Err(DomainError::validation("legal_form", "invalid_choice"));
         }
     }
@@ -121,14 +122,9 @@ fn validate_patch(config: &crate::config::Config, patch: &ClubPatch) -> DomainRe
     }
     if let Some(address) = &patch.address {
         if let Some(postal_code) = &address.postal_code {
-            if !postal_code.is_empty()
-                && !(postal_code.chars().count() == 5
-                    && postal_code.chars().all(|c| c.is_ascii_digit()))
-            {
-                return Err(DomainError::validation(
-                    "address.postal_code",
-                    "invalid_format",
-                ));
+            if !postal_code.is_empty() {
+                // §5.11.6, §5.14: pattern from [instance] when set, else 1–16 chars.
+                crate::domain::events::validate_postal_code(config, postal_code)?;
             }
         }
     }

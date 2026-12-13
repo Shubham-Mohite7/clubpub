@@ -171,6 +171,73 @@ impl TestApp {
     }
 }
 
+/// A ready-made `actor` row (active club with address, coordinates and
+/// category `sports`) for tests that build AS2 objects directly.
+pub fn test_actor_row() -> clubpub::db::models::Actor {
+    clubpub::db::models::Actor {
+        id: 1,
+        kind: "group".to_owned(),
+        slug: "tv-musterdorf".to_owned(),
+        ap_id: "https://vereine.example/v/tv-musterdorf".to_owned(),
+        name: "TV Musterdorf 1890 e.V.".to_owned(),
+        summary: String::new(),
+        category: Some("sports".to_owned()),
+        legal_form: None,
+        register_nr: None,
+        register_court: None,
+        website: None,
+        street: Some("Hauptstr. 1".to_owned()),
+        postal_code: Some("66123".to_owned()),
+        locality: Some("Musterdorf".to_owned()),
+        lat: Some(49.23),
+        lon: Some(7.0),
+        osm_ref: None,
+        status: "active".to_owned(),
+        status_reason: None,
+        approved_at: None,
+        discoverable: true,
+        private_key_pem: None,
+        public_key_pem: "PUBLIC".to_owned(),
+        created_at: "2026-12-15T00:00:00Z".to_owned(),
+        updated_at: "2026-12-15T00:00:00Z".to_owned(),
+    }
+}
+
+/// A ready-made `event` row; override fields per test case.
+pub fn test_event_row(
+    uuid: &str,
+    start: &str,
+    end: Option<&str>,
+    all_day: bool,
+) -> clubpub::db::models::Event {
+    clubpub::db::models::Event {
+        uuid: uuid.to_owned(),
+        actor_id: 1,
+        name: "Sommerfest 2027".to_owned(),
+        content: "Kaffee, Kuchen, Kinderturnen.".to_owned(),
+        category: None,
+        start_time: start.to_owned(),
+        end_time: end.map(|e| e.to_owned()),
+        previous_start_time: None,
+        federate_after: None,
+        timezone: "Europe/Berlin".to_owned(),
+        all_day,
+        status: "scheduled".to_owned(),
+        location_name: Some("Turnhalle Musterdorf".to_owned()),
+        street: Some("Hauptstr. 1".to_owned()),
+        postal_code: Some("66123".to_owned()),
+        locality: Some("Musterdorf".to_owned()),
+        lat: Some(49.23),
+        lon: Some(7.0),
+        sequence: 0,
+        likes_count: 0,
+        announces_count: 0,
+        published: "2027-05-01T10:00:00Z".to_owned(),
+        updated: None,
+        deleted: None,
+    }
+}
+
 pub async fn body_string(response: Response<Body>) -> String {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8(bytes.to_vec()).unwrap()

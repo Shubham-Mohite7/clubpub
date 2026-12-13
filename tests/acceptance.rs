@@ -487,12 +487,174 @@ async fn ac11_relay_is_discoverable_and_backfills_on_follow() {
 }
 
 /// AC-12: Every outgoing Event passes the §5.4.3 validator (enums, name, endTime, Public in to, floats, summary).
+/// Covers all four time cases, all three statuses, with and without own location.
 ///
 /// Spec: §5.8 AC-12, §5.4.3
 #[tokio::test]
-#[ignore = "spec §5.8 AC-12 – F-02 event object not built yet"]
 async fn ac12_outgoing_event_matches_mobilizon_and_mastodon_rules() {
-    todo!("write together with the feature (spec §5.4.3)");
+    use clubpub::federation::objects::{event_object, validate_event_object, PUBLIC};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = common::base_config(dir.path());
+    let club = common::test_actor_row();
+
+    // The four time cases of §5.4.3 (Europe/Berlin, UTC storage).
+    let cases = [
+        ("2027-06-12T12:00:00Z", Some("2027-06-12T16:00:00Z"), false), // same day with end
+        ("2027-06-12T12:00:00Z", None, false),                         // no end
+        ("2027-06-11T22:00:00Z", Some("2027-06-12T22:00:00Z"), true),  // all day
+        ("2027-06-12T12:00:00Z", Some("2027-06-13T16:00:00Z"), false), // several days
+    ];
+    for (i, (start, end, all_day)) in cases.iter().enumerate() {
+        for status in ["scheduled", "cancelled", "postponed"] {
+            for own_location in [true, false] {
+                let mut event = common::test_event_row(
+                    &format!("uuid-{i}-{status}-{own_location}"),
+                    start,
+                    *end,
+                    *all_day,
+                );
+                event.status = status.to_owned();
+                if status == "postponed" {
+                    event.previous_start_time = Some(start.to_string());
+                }
+                if !own_location {
+                    event.location_name = None;
+                    event.street = None;
+                    event.postal_code = None;
+                    event.locality = None;
+                    event.lat = None;
+                    event.lon = None;
+                }
+                let object = event_object(&event, &club, &config).expect("event_object");
+                let value = serde_json::to_value(&object).expect("serialize");
+                let errors = validate_event_object(&value);
+                assert!(
+                    errors.is_empty(),
+                    "case {i} status {status} own_location {own_location}: {errors:?}"
+                );
+                assert_eq!(value["type"], "Event");
+                assert_eq!(value["to"], serde_json::json!([PUBLIC]));
+                assert_eq!(
+                    value["attributedTo"],
+                    "https://vereine.example/v/tv-musterdorf"
+                );
+                assert_eq!(
+                    value["cc"],
+                    serde_json::json!(["https://vereine.example/v/tv-musterdorf/followers"])
+                );
+            }
+        }
+    }
+
+    // The §5.4.3 example values exactly.
+    let event = common::test_event_row(
+        "3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a",
+        "2027-06-12T12:00:00Z",
+        Some("2027-06-12T16:00:00Z"),
+        false,
+    );
+    let value = serde_json::to_value(event_object(&event, &club, &config).unwrap()).unwrap();
+    assert_eq!(
+        value["id"],
+        "https://vereine.example/e/3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a"
+    );
+    assert_eq!(
+        value["url"],
+        "https://vereine.example/termin/3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a"
+    );
+    assert_eq!(value["uuid"], "3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a");
+    assert_eq!(value["name"], "Sommerfest 2027");
+    assert_eq!(value["startTime"], "2027-06-12T14:00:00+02:00");
+    assert_eq!(value["endTime"], "2027-06-12T18:00:00+02:00");
+    assert_eq!(value["timezone"], "Europe/Berlin");
+    assert_eq!(value["isAllDayEvent"], false);
+    assert_eq!(value["status"], "CONFIRMED");
+    assert_eq!(value["ical:status"], "CONFIRMED");
+    assert_eq!(value["eventStatus"], "EventScheduled");
+    assert_eq!(value["category"], "SPORTS");
+    assert_eq!(value["inLanguage"], "de");
+    assert_eq!(value["joinMode"], "external");
+    assert_eq!(
+        value["externalParticipationUrl"],
+        "https://vereine.example/termin/3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a"
+    );
+    assert_eq!(value["anonymousParticipationEnabled"], false);
+    assert_eq!(value["repliesModerationOption"], "allow_all");
+    assert_eq!(value["commentsEnabled"], true);
+    assert_eq!(value["isOnline"], false);
+    assert_eq!(value["draft"], false);
+    assert_eq!(value["sensitive"], false);
+    assert_eq!(value["mediaType"], "text/html");
+    assert_eq!(value["tag"], serde_json::json!([]));
+    assert_eq!(value["published"], "2027-05-01T10:00:00Z");
+    assert_eq!(
+        value["summary"],
+        "<p>📅 Sa, 12.06.2027, 14:00–18:00 Uhr<br>📍 Turnhalle Musterdorf, Hauptstr. 1, 66123 Musterdorf</p>"
+    );
+    assert_eq!(
+        value["content"],
+        "<p>📅 Sa, 12.06.2027, 14:00–18:00 Uhr<br>📍 Turnhalle Musterdorf, Hauptstr. 1, 66123 Musterdorf</p><p>Kaffee, Kuchen, Kinderturnen.</p>"
+    );
+    assert_eq!(value["contentMap"]["de"], value["content"]);
+    assert_eq!(value["location"]["type"], "Place");
+    assert_eq!(value["location"]["name"], "Turnhalle Musterdorf");
+    assert_eq!(value["location"]["latitude"], 49.23);
+    assert_eq!(value["location"]["longitude"], 7.0);
+    assert_eq!(
+        value["location"]["address"],
+        serde_json::json!({
+            "type": "PostalAddress",
+            "streetAddress": "Hauptstr. 1",
+            "postalCode": "66123",
+            "addressLocality": "Musterdorf",
+            "addressRegion": "Saarland",
+            "addressCountry": "DE"
+        })
+    );
+
+    // No end → endTime 23:59:59 local; all-day → isAllDayEvent + both at 00:00/23:59:59.
+    let event = common::test_event_row("u-noend", "2027-06-12T12:00:00Z", None, false);
+    let value = serde_json::to_value(event_object(&event, &club, &config).unwrap()).unwrap();
+    assert_eq!(value["endTime"], "2027-06-12T23:59:59+02:00");
+    let event = common::test_event_row(
+        "u-allday",
+        "2027-06-11T22:00:00Z",
+        Some("2027-06-12T22:00:00Z"),
+        true,
+    );
+    let value = serde_json::to_value(event_object(&event, &club, &config).unwrap()).unwrap();
+    assert_eq!(value["startTime"], "2027-06-12T00:00:00+02:00");
+    assert_eq!(value["endTime"], "2027-06-12T23:59:59+02:00");
+    assert_eq!(value["isAllDayEvent"], true);
+
+    // Postponed: status TENTATIVE/EventPostponed + previousStartTime.
+    let mut event = common::test_event_row("u-post", "2027-06-19T12:00:00Z", None, false);
+    event.status = "postponed".to_owned();
+    event.previous_start_time = Some("2027-06-12T12:00:00Z".to_owned());
+    let value = serde_json::to_value(event_object(&event, &club, &config).unwrap()).unwrap();
+    assert_eq!(value["status"], "TENTATIVE");
+    assert_eq!(value["eventStatus"], "EventPostponed");
+    assert_eq!(value["previousStartTime"], "2027-06-12T14:00:00+02:00");
+    assert!(value["summary"]
+        .as_str()
+        .unwrap()
+        .contains("⏳ Verschoben (bisher: Sa, 12.06.2027, 14:00 Uhr)"));
+
+    // Club fallback: event without own location gets the club's address and
+    // coordinates (but no location_name).
+    let mut event = common::test_event_row("u-fallback", "2027-06-12T12:00:00Z", None, false);
+    event.location_name = None;
+    event.street = None;
+    event.postal_code = None;
+    event.locality = None;
+    event.lat = None;
+    event.lon = None;
+    let value = serde_json::to_value(event_object(&event, &club, &config).unwrap()).unwrap();
+    assert_eq!(value["location"]["name"], serde_json::Value::Null);
+    assert_eq!(value["location"]["latitude"], 49.23);
+    assert_eq!(value["location"]["address"]["streetAddress"], "Hauptstr. 1");
+    assert!(validate_event_object(&value).is_empty());
 }
 
 /// AC-13: Deleting an event delivers Delete with Tombstone; GET /e/{uuid} answers 410.

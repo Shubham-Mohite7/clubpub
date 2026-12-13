@@ -5,14 +5,64 @@
 //!
 //! Spec: §5.4 Outgoing objects
 
+use crate::config::Config;
+use crate::db::models::{Actor, Event};
+use crate::domain::category::Category;
+use crate::domain::dates::{
+    content_html, effective_address, effective_coordinates, parse_timezone, parse_utc, summary_html,
+};
+use crate::error::{Error, Result};
+use crate::federation::FedData;
 use activitypub_federation::kinds::object::{EventType, NoteType, PlaceType};
 use axum::extract::Path;
 use axum::response::Response;
+use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use url::Url;
 
-use crate::error::{Error, Result};
-use crate::federation::FedData;
+/// `as:Public` [Spec].
+pub const PUBLIC: &str = "https://www.w3.org/ns/activitystreams#Public";
+
+/// The extended `@context` of the Event object (AS2 + schema.org + iCal +
+/// Mobilizon + FEP-8a8e) [Conv: Mobilizon does not expand JSON-LD; the
+/// context is given for correctness].
+///
+/// Spec: §5.4.3 Event example
+pub fn event_context() -> serde_json::Value {
+    serde_json::json!([
+        "https://www.w3.org/ns/activitystreams",
+        {
+            "sc": "http://schema.org#",
+            "ical": "http://www.w3.org/2002/12/cal/ical#",
+            "mz": "https://mobilizon.org/ns#",
+            "fep8a8e": "https://w3id.org/fep/8a8e#",
+            "PostalAddress": "sc:PostalAddress",
+            "address": { "@id": "sc:address", "@type": "sc:PostalAddress" },
+            "streetAddress": "sc:streetAddress",
+            "postalCode": "sc:postalCode",
+            "addressLocality": "sc:addressLocality",
+            "addressRegion": "sc:addressRegion",
+            "addressCountry": "sc:addressCountry",
+            "category": "sc:category",
+            "uuid": "sc:identifier",
+            "inLanguage": "sc:inLanguage",
+            "status": { "@id": "ical:status", "@type": "ical:status" },
+            "timezone": { "@id": "mz:timezone", "@type": "sc:Text" },
+            "joinMode": { "@id": "mz:joinMode", "@type": "mz:joinModeType" },
+            "externalParticipationUrl": { "@id": "mz:externalParticipationUrl", "@type": "sc:URL" },
+            "anonymousParticipationEnabled": { "@id": "mz:anonymousParticipationEnabled", "@type": "sc:Boolean" },
+            "repliesModerationOption": { "@id": "mz:repliesModerationOption", "@type": "mz:repliesModerationOptionType" },
+            "isOnline": { "@id": "mz:isOnline", "@type": "sc:Boolean" },
+            "eventStatus": "fep8a8e:eventStatus",
+            "isAllDayEvent": "fep8a8e:isAllDayEvent",
+            "previousStartTime": "fep8a8e:previousStartTime",
+            "commentsEnabled": "mz:commentsEnabled",
+            "draft": "mz:draft",
+            "sensitive": "as:sensitive"
+        }
+    ])
+}
 
 /// Location as AS2 `Place` [Spec], with optional `PostalAddress` (schema.org,
 /// Mobilizon) [Conv].
@@ -36,7 +86,7 @@ pub struct Place {
 
 /// Postal address per schema.org `PostalAddress` [Conv: Mobilizon]. Empty
 /// fields are omitted; `addressRegion`/`addressCountry` come from
-/// `[instance] region`/`country` (§5.4.1, §5.4.3).
+/// `[instance]` region/country (§5.4.1, §5.4.3).
 ///
 /// Spec: §5.4.1 `location.address`, §5.4.3 Event `location.address`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,43 +110,330 @@ fn postal_address_type() -> String {
     "PostalAddress".to_owned()
 }
 
-/// Event as AS2 `Event` per FEP-8a8e with Mobilizon fields.
+/// Event as AS2 `Event` per FEP-8a8e with the Mobilizon fields of §5.4.3.
 ///
 /// In the MVP, `joinMode: external` applies with `externalParticipationUrl`
-/// pointing to the own event page; no RSVPs via federation (spec §4, §0.3
-/// Q-01). No attachments of type `Image`.
+/// pointing to the own event page; no RSVPs via federation. No attachments.
 ///
-/// Spec: §5.4 Outgoing objects – event
+/// Spec: §5.4.3 Event
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Event {
+pub struct EventObject {
+    #[serde(rename = "@context")]
+    pub context: serde_json::Value,
     #[serde(rename = "type")]
     pub kind: EventType,
     pub id: Url,
+    pub url: Url,
+    pub uuid: String,
     pub attributed_to: Url,
     pub name: String,
-    /// HTML; also contains date and place in the text, because Mastodon shows
-    /// only title and link (spec §5.4, AC-02).
+    /// HTML with the date/place line; Mastodon shows only name, summary and
+    /// the link url (§5.4.3, AC-02).
+    pub summary: String,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
     pub content: String,
+    pub content_map: HashMap<String, String>,
+    /// Local offset of `timezone`, seconds precision (§5.4.3 rules).
     pub start_time: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_time: Option<String>,
-    /// IANA time zone, e.g. `Europe/Berlin` [Conv: Mobilizon].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timezone: Option<String>,
+    /// Always present; 23:59:59 local of the start day without `end_time`.
+    pub end_time: String,
+    pub timezone: String,
+    pub is_all_day_event: bool,
+    pub status: String,
+    #[serde(rename = "ical:status")]
+    pub ical_status: String,
+    pub event_status: String,
+    /// Mobilizon category id, upper case (§5.9.6).
+    pub category: String,
+    pub in_language: String,
+    pub join_mode: String,
+    pub external_participation_url: Url,
+    pub anonymous_participation_enabled: bool,
+    pub replies_moderation_option: String,
+    pub comments_enabled: bool,
+    pub is_online: bool,
+    pub draft: bool,
+    pub sensitive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<Place>,
-    /// `external` in the MVP [Conv: Mobilizon].
+    /// While postponed (FEP-8a8e), local offset like `startTime`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub join_mode: Option<String>,
-    /// Link to the own event page [Conv: Mobilizon].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_participation_url: Option<Url>,
+    pub previous_start_time: Option<String>,
+    pub tag: Vec<serde_json::Value>,
     pub to: Vec<Url>,
     pub cc: Vec<Url>,
     pub published: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+}
+
+/// Formats a local time as RFC 3339 with local offset and seconds precision,
+/// e.g. `2027-06-12T14:00:00+02:00` (§5.4.3 rules).
+///
+/// Spec: §5.4.3
+fn fmt_local(local: &chrono::DateTime<chrono_tz::Tz>) -> String {
+    local.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
+}
+
+/// Builds the AS2 `Event` object of §5.4.3 from the database row, with the
+/// club fallback for address and coordinates (§5.9.2, §5.11.6).
+///
+/// Spec: §5.4.3 Event, §5.9.2
+pub fn event_object(event: &Event, club: &Actor, config: &Config) -> Result<EventObject> {
+    let tz = parse_timezone(&event.timezone)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("event {} timezone: {err}", event.uuid)))?;
+    let start_utc = parse_utc(&event.start_time).map_err(|err| {
+        Error::Internal(anyhow::anyhow!("event {} start_time: {err}", event.uuid))
+    })?;
+    let start_local = start_utc.with_timezone(&tz);
+
+    // endTime is always present: without end_time 23:59:59 local of the
+    // start day; all-day 23:59:59 local of the last day (§5.4.3 rules).
+    let end_local = if event.all_day {
+        let last_day = match &event.end_time {
+            Some(end) => {
+                let end_utc = parse_utc(end).map_err(|err| {
+                    Error::Internal(anyhow::anyhow!("event {} end_time: {err}", event.uuid))
+                })?;
+                end_utc
+                    .with_timezone(&tz)
+                    .date_naive()
+                    .pred_opt()
+                    .unwrap_or_else(|| start_local.date_naive())
+            }
+            None => start_local.date_naive(),
+        };
+        let naive = last_day
+            .and_hms_opt(23, 59, 59)
+            .ok_or_else(|| Error::Internal(anyhow::anyhow!("invalid end date")))?;
+        tz.from_local_datetime(&naive)
+            .earliest()
+            .ok_or_else(|| Error::Internal(anyhow::anyhow!("DST gap at end of all-day event")))?
+    } else {
+        match &event.end_time {
+            Some(end) => parse_utc(end)
+                .map_err(|err| {
+                    Error::Internal(anyhow::anyhow!("event {} end_time: {err}", event.uuid))
+                })?
+                .with_timezone(&tz),
+            None => {
+                let naive = start_local
+                    .date_naive()
+                    .and_hms_opt(23, 59, 59)
+                    .ok_or_else(|| Error::Internal(anyhow::anyhow!("invalid start date")))?;
+                tz.from_local_datetime(&naive)
+                    .earliest()
+                    .ok_or_else(|| Error::Internal(anyhow::anyhow!("DST gap at 23:59:59")))?
+            }
+        }
+    };
+
+    let summary = summary_html(event, club, &tz)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("event {} summary: {err}", event.uuid)))?;
+    let content = content_html(event, club, &tz)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("event {} content: {err}", event.uuid)))?;
+
+    // Status mapping of the §5.4.3 table.
+    let (status, event_status) = match event.status.as_str() {
+        "scheduled" => ("CONFIRMED", "EventScheduled"),
+        "cancelled" => ("CANCELLED", "EventCancelled"),
+        "postponed" => ("TENTATIVE", "EventPostponed"),
+        other => {
+            return Err(Error::Internal(anyhow::anyhow!(
+                "unknown event status {other:?}"
+            )))
+        }
+    };
+
+    // Effective category: event's own, else the club's; unknown → MEETING.
+    let category =
+        Category::from_slug_or_default(event.category.as_deref().or(club.category.as_deref()))
+            .mobilizon_id()
+            .to_owned();
+
+    // Location with club fallback (§5.9.2, §5.11.6).
+    let (name, street, postal_code, locality) = effective_address(event, club);
+    let (lat, lon) = effective_coordinates(event, club);
+    let address = if street.is_some() || postal_code.is_some() || locality.is_some() {
+        Some(PostalAddress {
+            kind: postal_address_type(),
+            street_address: street.map(|s| s.to_owned()),
+            postal_code: postal_code.map(|s| s.to_owned()),
+            address_locality: locality.map(|s| s.to_owned()),
+            address_region: Some(config.instance.region.clone()),
+            address_country: Some(config.instance.country.clone()),
+        })
+    } else {
+        None
+    };
+    let location = if name.is_some() || address.is_some() || (lat.is_some() && lon.is_some()) {
+        Some(Place {
+            kind: PlaceType::Place,
+            name: name.map(|s| s.to_owned()),
+            latitude: lat,
+            longitude: lon,
+            address,
+        })
+    } else {
+        None
+    };
+
+    let ap_id = format!("{}/e/{}", config.base_url(), event.uuid);
+    let club_ap_id = club.ap_id.clone();
+    let web_url = config.web_event_url(&event.uuid);
+    let previous_start_time = match (&event.previous_start_time, event.status.as_str()) {
+        (Some(prev), "postponed") => Some(
+            parse_utc(prev)
+                .map_err(|err| {
+                    Error::Internal(anyhow::anyhow!(
+                        "event {} previous_start_time: {err}",
+                        event.uuid
+                    ))
+                })?
+                .with_timezone(&tz)
+                .format("%Y-%m-%dT%H:%M:%S%:z")
+                .to_string(),
+        ),
+        _ => None,
+    };
+
+    Ok(EventObject {
+        context: event_context(),
+        kind: EventType::Event,
+        id: Url::parse(&ap_id).map_err(|err| Error::Internal(anyhow::anyhow!("ap_id: {err}")))?,
+        url: Url::parse(&web_url)
+            .map_err(|err| Error::Internal(anyhow::anyhow!("web url: {err}")))?,
+        uuid: event.uuid.clone(),
+        attributed_to: Url::parse(&club_ap_id)
+            .map_err(|err| Error::Internal(anyhow::anyhow!("club ap_id: {err}")))?,
+        name: event.name.clone(),
+        summary,
+        media_type: "text/html".to_owned(),
+        content: content.clone(),
+        content_map: HashMap::from([("de".to_owned(), content)]),
+        start_time: fmt_local(&start_local),
+        end_time: fmt_local(&end_local),
+        timezone: event.timezone.clone(),
+        is_all_day_event: event.all_day,
+        status: status.to_owned(),
+        ical_status: status.to_owned(),
+        event_status: event_status.to_owned(),
+        category,
+        in_language: "de".to_owned(),
+        join_mode: "external".to_owned(),
+        external_participation_url: Url::parse(&web_url)
+            .map_err(|err| Error::Internal(anyhow::anyhow!("web url: {err}")))?,
+        anonymous_participation_enabled: false,
+        replies_moderation_option: "allow_all".to_owned(),
+        comments_enabled: true,
+        is_online: false,
+        draft: false,
+        sensitive: false,
+        location,
+        previous_start_time,
+        tag: Vec::new(),
+        to: vec![
+            Url::parse(PUBLIC).map_err(|err| Error::Internal(anyhow::anyhow!("public: {err}")))?
+        ],
+        cc: vec![Url::parse(&format!("{club_ap_id}/followers"))
+            .map_err(|err| Error::Internal(anyhow::anyhow!("followers url: {err}")))?],
+        published: event.published.clone(),
+        updated: event.updated.clone(),
+    })
+}
+
+/// Validates a serialized Event object against the §5.4.3 rules (AC-12):
+/// enum values only from the mapping, `name` 3–200 characters without `<`/`>`,
+/// `endTime` present and ≥ `startTime`, `as:Public` in `to`, float coordinates,
+/// date and place in `summary` and `content`. Returns all violations.
+///
+/// Spec: §5.4.3 Rules, §5.8 AC-12
+pub fn validate_event_object(value: &serde_json::Value) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let mut err = |msg: String| errors.push(msg);
+
+    if value["type"] != "Event" {
+        err("type must be Event".to_owned());
+    }
+    let name = value["name"].as_str().unwrap_or("");
+    let name_len = name.chars().count();
+    if !(3..=200).contains(&name_len) {
+        err(format!("name length {name_len} outside 3–200"));
+    }
+    if name.contains('<') || name.contains('>') {
+        err("name must not contain < or >".to_owned());
+    }
+    for field in ["status", "ical:status"] {
+        let v = value[field].as_str().unwrap_or("");
+        if !matches!(v, "CONFIRMED" | "CANCELLED" | "TENTATIVE") {
+            err(format!("{field} = {v:?} not in enum"));
+        }
+    }
+    let event_status = value["eventStatus"].as_str().unwrap_or("");
+    if !matches!(
+        event_status,
+        "EventScheduled" | "EventCancelled" | "EventPostponed"
+    ) {
+        err(format!("eventStatus = {event_status:?} not in enum"));
+    }
+    if value["joinMode"].as_str() != Some("external") {
+        err("joinMode must be external".to_owned());
+    }
+    if value["repliesModerationOption"].as_str() != Some("allow_all") {
+        err("repliesModerationOption must be allow_all".to_owned());
+    }
+    let category = value["category"].as_str().unwrap_or("");
+    let valid_categories: Vec<&str> = Category::ALL.iter().map(|c| c.mobilizon_id()).collect();
+    if !valid_categories.contains(&category) {
+        err(format!("category {category:?} not a Mobilizon id (§5.9.6)"));
+    }
+    // endTime present and >= startTime (both RFC 3339 with offset).
+    let start = value["startTime"].as_str().unwrap_or("");
+    let end = value["endTime"].as_str().unwrap_or("");
+    if end.is_empty() {
+        err("endTime missing".to_owned());
+    }
+    let start_parsed = chrono::DateTime::parse_from_rfc3339(start);
+    let end_parsed = chrono::DateTime::parse_from_rfc3339(end);
+    match (&start_parsed, &end_parsed) {
+        (Ok(s), Ok(e)) => {
+            if e < s {
+                err("endTime < startTime".to_owned());
+            }
+        }
+        _ => err("startTime/endTime not RFC 3339 with offset".to_owned()),
+    }
+    // as:Public in to.
+    let to_ok = value["to"]
+        .as_array()
+        .map(|a| a.iter().any(|u| u.as_str() == Some(PUBLIC)))
+        .unwrap_or(false);
+    if !to_ok {
+        err("as:Public missing in to".to_owned());
+    }
+    // Coordinates are finite floats when present.
+    if let Some(loc) = value.get("location") {
+        for field in ["latitude", "longitude"] {
+            if let Some(v) = loc.get(field) {
+                match v.as_f64() {
+                    Some(f) if f.is_finite() => {}
+                    _ => err(format!("location.{field} is not a finite float")),
+                }
+            }
+        }
+    }
+    // Date and place in summary and content (AC-02/AC-12).
+    let summary = value["summary"].as_str().unwrap_or("");
+    let content = value["content"].as_str().unwrap_or("");
+    if !summary.contains("📅") {
+        err("summary lacks the 📅 date line".to_owned());
+    }
+    if !content.contains("📅") {
+        err("content lacks the 📅 date line".to_owned());
+    }
+    errors
 }
 
 /// Announcement as AS2 `Note` [Spec].
@@ -117,9 +454,10 @@ pub struct Note {
     pub published: String,
 }
 
-/// `GET /e/{uuid}` – event as HTML or AS2 JSON.
+/// `GET /e/{uuid}` – event as AS2 JSON (or `303` to the web UI for browsers).
+/// Implemented with the §5.2 status table in `domain::events::event_response`.
 ///
-/// Spec: §5.2 URL scheme, §5.4 Event
+/// Spec: §5.2 URL scheme, §5.4.3 Event
 pub async fn event(Path(_uuid): Path<String>, _data: FedData) -> Result<Response> {
     Err(Error::NotImplemented("§5.2 GET /e/{uuid}"))
 }

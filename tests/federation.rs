@@ -2600,3 +2600,314 @@ async fn note_create_delete_federation_jobs() {
         .unwrap_err();
     assert!(matches!(err, DomainError::NotFound));
 }
+
+/// Spec: §5.10.5 `ClubPatch`, §5.4.1, §5.4.5, §5.6 – `update_club_profile`
+/// validates the patch (field codes of §5.10.6), sets `updated_at`, and
+/// sends `Update{Group}` (id `{actor id}#update-{unix_ms}`, unique per
+/// change, object = the full Group) to the club followers iff a Group-shown
+/// field changed. A category-only change does not federate (category is not
+/// part of the Group object, §5.4.1).
+#[tokio::test]
+async fn club_profile_update_validation_and_update_group_federation() {
+    use clubpub::domain::club::{update_club_profile, AddressPatch, ClubPatch, LocationPatch};
+    use clubpub::domain::error::DomainError;
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    let db = &app.state.db;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, 'http://mastodon.test/users/a', 'http://mastodon.test/users/a/inbox', 'http://mastodon.test/inbox', 'http://mastodon.test/users/a#follow')",
+    )
+    .bind(club_id)
+    .execute(db)
+    .await
+    .unwrap();
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let ap_id = club.ap_id.clone();
+
+    async fn expect_validation(
+        data: &clubpub::federation::FedData,
+        club: &clubpub::db::models::Actor,
+        patch: ClubPatch,
+        field: &'static str,
+        code: &'static str,
+    ) {
+        let err = update_club_profile(data, club, &patch).await.unwrap_err();
+        assert!(
+            matches!(err, DomainError::Validation { field: f, code: c } if f == field && c == code),
+            "expected {field}={code}, got {err:?}"
+        );
+    }
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            name: Some("x".repeat(101)),
+            ..Default::default()
+        },
+        "name",
+        "too_long",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            website: Some("http://example.org".to_owned()),
+            ..Default::default()
+        },
+        "website",
+        "must_be_https",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            website: Some("not a url".to_owned()),
+            ..Default::default()
+        },
+        "website",
+        "invalid_format",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            legal_form: Some("xyz".to_owned()),
+            ..Default::default()
+        },
+        "legal_form",
+        "invalid_choice",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            category: Some("nope".to_owned()),
+            ..Default::default()
+        },
+        "category",
+        "invalid_choice",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            summary: Some("x".repeat(501)),
+            ..Default::default()
+        },
+        "summary",
+        "too_long",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            address: Some(AddressPatch {
+                postal_code: Some("123".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        "address.postal_code",
+        "invalid_format",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            location: Some(LocationPatch {
+                lat: Some(49.5),
+                lon: None,
+            }),
+            ..Default::default()
+        },
+        "location",
+        "incomplete_location",
+    )
+    .await;
+    expect_validation(
+        &data,
+        &club,
+        ClubPatch {
+            location: Some(LocationPatch {
+                lat: Some(10.0),
+                lon: Some(7.0),
+            }),
+            ..Default::default()
+        },
+        "location",
+        "outside_region",
+    )
+    .await;
+
+    // Suspended club cannot change anything (§5.11.3).
+    let susp_id = app.insert_club("tv-susp", "Suspended", "suspended").await;
+    let susp = clubpub::db::actors::find_actor_by_id(db, susp_id)
+        .await
+        .unwrap()
+        .expect("susp");
+    let err = update_club_profile(
+        &data,
+        &susp,
+        &ClubPatch {
+            name: Some("Neu".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DomainError::Forbidden));
+
+    let job_count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM delivery_job")
+            .fetch_one(db)
+            .await
+            .unwrap()
+    };
+
+    // Unchanged values → no Update{Group}.
+    let before = job_count().await;
+    let updated = update_club_profile(
+        &data,
+        &club,
+        &ClubPatch {
+            name: Some(club.name.clone()),
+            discoverable: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("unchanged patch");
+    assert_eq!(
+        job_count().await,
+        before,
+        "no Update{{Group}} for unchanged values"
+    );
+    assert!(updated.updated_at >= club.updated_at, "updated_at set");
+
+    // Category-only change → no Update{Group} (not part of the Group object).
+    update_club_profile(
+        &data,
+        &club,
+        &ClubPatch {
+            category: Some("music".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("category patch");
+    assert_eq!(job_count().await, before, "category is local-only (§5.4.1)");
+
+    // Name change → one Update{Group} to the follower's shared inbox.
+    update_club_profile(
+        &data,
+        &club,
+        &ClubPatch {
+            name: Some("TV Musterdorf 1900 e.V.".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("name patch");
+    assert_eq!(job_count().await, before + 1);
+    let (actor_id, activity_id, inbox, payload): (i64, String, String, String) = sqlx::query_as(
+        "SELECT actor_id, activity_id, inbox_url, payload FROM delivery_job ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(actor_id, club_id, "signed by the club");
+    assert_eq!(inbox, "http://mastodon.test/inbox");
+    let suffix = activity_id
+        .strip_prefix(&format!("{ap_id}#update-"))
+        .expect("update id prefix");
+    assert!(
+        suffix.chars().all(|c| c.is_ascii_digit()),
+        "unix ms suffix: {activity_id}"
+    );
+    let update: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(update["type"], "Update");
+    assert_eq!(update["id"], activity_id);
+    assert_eq!(update["actor"], ap_id);
+    assert_eq!(
+        update["object"]["type"], "Group",
+        "full Group as served by /v/{{slug}}"
+    );
+    assert_eq!(update["object"]["id"], ap_id);
+    assert_eq!(update["object"]["name"], "TV Musterdorf 1900 e.V.");
+    assert_eq!(update["object"]["preferredUsername"], "tv-musterdorf");
+    assert_eq!(
+        update["to"],
+        serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+    );
+    assert_eq!(
+        update["cc"],
+        serde_json::json!([format!("{ap_id}/followers")])
+    );
+
+    // The actor row and GET /v/{slug} reflect the change.
+    let row = clubpub::db::actors::find_actor_by_id(db, club_id)
+        .await
+        .unwrap()
+        .expect("club");
+    assert_eq!(row.name, "TV Musterdorf 1900 e.V.");
+    let response = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let group = common::body_json(response).await;
+    assert_eq!(group["name"], "TV Musterdorf 1900 e.V.");
+
+    // Two quick changes → unique Update{Group} ids.
+    update_club_profile(
+        &data,
+        &club,
+        &ClubPatch {
+            summary: Some("Neu".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("p1");
+    update_club_profile(
+        &data,
+        &club,
+        &ClubPatch {
+            summary: Some("Neu 2".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("p2");
+    let ids: Vec<(String,)> = sqlx::query_as(
+        "SELECT activity_id FROM delivery_job WHERE activity_id LIKE ? ORDER BY activity_id",
+    )
+    .bind(format!("{ap_id}#update-%"))
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(ids.len(), 3);
+    let mut seen = std::collections::HashSet::new();
+    for (id,) in &ids {
+        assert!(seen.insert(id), "duplicate Update{{Group}} id {id}");
+    }
+}

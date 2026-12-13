@@ -357,6 +357,26 @@ pub fn update_activity(
     )
 }
 
+/// `Update{Group}` on a club profile change: id `{actor id}#update-{unix_ms}`
+/// (milliseconds of the change, unique per change), actor = club, object =
+/// the full Group as served by `/v/{slug}`, `to: [Public]`,
+/// `cc: [club followers]` [Spec 7.3].
+///
+/// Spec: §5.4.5 Activity ids, §5.4.1 (profile changes), §5.6
+pub fn update_group_activity(
+    club: &Actor,
+    unix_ms: u64,
+    object: &serde_json::Value,
+) -> serde_json::Value {
+    activity_json(
+        format!("{}#update-{unix_ms}", club.ap_id),
+        "Update",
+        &club.ap_id,
+        object.clone(),
+        &club.ap_id,
+    )
+}
+
 /// `Delete` with a `Tombstone` object when an event is deleted [Spec 7.4]:
 /// id `{event id}#delete`, object `{"type": "Tombstone", "id", "formerType":
 /// "Event", "deleted"}`.

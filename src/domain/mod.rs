@@ -5,6 +5,7 @@
 //! the web UI's API will use.
 
 pub mod category;
+pub mod club;
 pub mod dates;
 pub mod error;
 pub mod events;

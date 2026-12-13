@@ -162,7 +162,7 @@ fn validate_postal_code(pc: &str) -> DomainResult<()> {
 /// `[instance] bbox` (`outside_region`), rounded to 6 decimals (§5.11.6).
 ///
 /// Spec: §5.11.6, §5.10.5 Location, §5.10.6
-fn validate_coordinates(
+pub(crate) fn validate_coordinates(
     config: &Config,
     lat: Option<f64>,
     lon: Option<f64>,

@@ -223,6 +223,10 @@ async fn receive_pipeline(
     )
     .await?;
     touch_remote_actor(&data.db, &remote.row.id).await?;
+    // §5.12: per-domain limit only after the signature is verified.
+    if let Some(response) = data.rate_limiter.check_signing_domain(&actor_host) {
+        return Ok(response);
+    }
 
     // Steps 7–8: duplicates → 202; otherwise store in one transaction → 202.
     let activity_json = String::from_utf8(body.to_vec())

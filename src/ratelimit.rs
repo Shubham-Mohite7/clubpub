@@ -129,7 +129,7 @@ impl RateLimiter {
 
     /// Same as [`RateLimiter::check_inbox`], returning the `Retry-After`
     /// duration instead of a response (testable with a fabricated clock).
-    fn check_inbox_at(&self, ip: IpAddr, headers: &HeaderMap, now: Instant) -> Option<Duration> {
+    fn check_inbox_at(&self, ip: IpAddr, _headers: &HeaderMap, now: Instant) -> Option<Duration> {
         self.maybe_sweep(now);
         // Failed-signature ban first: banned IPs get 429 without consuming
         // tokens.
@@ -151,19 +151,25 @@ impl RateLimiter {
         if let Some(wait) = bucket.try_take(now) {
             return Some(wait);
         }
-        drop(per_ip);
-        // Per signing domain (host of the keyId).
-        let domain = signing_domain(headers);
-        if let Some(domain) = domain {
-            let mut by_domain = self.by_domain.lock().ok()?;
-            let bucket = by_domain.entry(domain).or_insert_with(|| {
-                Bucket::new(DOMAIN_LIMIT_PER_MINUTE, Duration::from_secs(60), now)
-            });
-            if let Some(wait) = bucket.try_take(now) {
-                return Some(wait);
-            }
-        }
         None
+    }
+
+    /// Per-domain limit (§5.12), counted only for **verified** requests: the
+    /// host of a `keyId` is attacker-controlled before verification, so
+    /// counting earlier would let anyone exhaust another server's quota.
+    ///
+    /// Spec: §5.12 Rate limiting
+    pub fn check_signing_domain(&self, domain: &str) -> Option<Response> {
+        let wait = self.check_signing_domain_at(domain, Instant::now())?;
+        Some(too_many_requests(wait))
+    }
+
+    fn check_signing_domain_at(&self, domain: &str, now: Instant) -> Option<Duration> {
+        let mut by_domain = self.by_domain.lock().ok()?;
+        let bucket = by_domain
+            .entry(domain.to_owned())
+            .or_insert_with(|| Bucket::new(DOMAIN_LIMIT_PER_MINUTE, Duration::from_secs(60), now));
+        bucket.try_take(now)
     }
 
     /// Records one failed signature check (receive pipeline step 4 → `401`)
@@ -186,7 +192,10 @@ impl RateLimiter {
         failures
             .times
             .retain(|t| now.saturating_duration_since(*t) <= FAILED_SIG_WINDOW);
-        if failures.times.len() >= FAILED_SIG_LIMIT && failures.banned_until.is_none() {
+        // Ban again whenever the previous ban has expired (not only once).
+        if failures.times.len() >= FAILED_SIG_LIMIT
+            && failures.banned_until.is_none_or(|until| until <= now)
+        {
             failures.banned_until = Some(now + FAILED_SIG_WINDOW);
         }
     }
@@ -219,17 +228,6 @@ impl RateLimiter {
             });
         }
     }
-}
-
-/// The host of the signature's `keyId`, when the header parses; the
-/// per-domain bucket counts requests by this host (§5.12).
-///
-/// Spec: §5.12
-fn signing_domain(headers: &HeaderMap) -> Option<String> {
-    let value = crate::federation::signatures::signature_header_value(headers)?;
-    let params = crate::federation::signatures::parse_signature_header(value).ok()?;
-    let key_url = url::Url::parse(&params.key_id).ok()?;
-    crate::federation::signatures::url_host(&key_url)
 }
 
 /// The client IP of a request: the peer address, or – only when the peer is
@@ -334,17 +332,50 @@ mod tests {
         let limiter = RateLimiter::new(1000);
         let now = Instant::now();
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        let evil = headers_with_key_id("https://evil.example/users/alice#main-key");
-        let good = headers_with_key_id("https://good.example/users/bob#main-key");
-        assert!(limiter.check_inbox_at(ip, &evil, now).is_none());
-        // A different keyId host has its own bucket.
-        assert!(limiter.check_inbox_at(ip, &good, now).is_none());
-        // The domain bucket follows DOMAIN_LIMIT_PER_MINUTE.
+        // An unverified keyId does not count against that domain.
+        let spoofed = headers_with_key_id("https://good.example/users/bob#main-key");
+        for _ in 0..(DOMAIN_LIMIT_PER_MINUTE + 5) {
+            let _ = limiter.check_inbox_at(ip, &spoofed, now);
+        }
+        assert!(limiter
+            .check_signing_domain_at("good.example", now)
+            .is_none());
+        // Verified requests follow DOMAIN_LIMIT_PER_MINUTE per domain.
         let limiter = RateLimiter::new(1000);
         for _ in 0..DOMAIN_LIMIT_PER_MINUTE {
-            assert!(limiter.check_inbox_at(ip, &evil, now).is_none());
+            assert!(limiter
+                .check_signing_domain_at("evil.example", now)
+                .is_none());
         }
-        assert!(limiter.check_inbox_at(ip, &evil, now).is_some());
+        assert!(limiter
+            .check_signing_domain_at("evil.example", now)
+            .is_some());
+        assert!(limiter
+            .check_signing_domain_at("good.example", now)
+            .is_none());
+    }
+
+    #[test]
+    fn failed_signatures_ban_again_after_expiry() {
+        let limiter = RateLimiter::new(1000);
+        let now = Instant::now();
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        for i in 0..FAILED_SIG_LIMIT {
+            limiter.record_failed_signature_at(ip, now + Duration::from_secs(i as u64));
+        }
+        let later = now + FAILED_SIG_WINDOW + Duration::from_secs(60);
+        assert!(limiter
+            .check_inbox_at(ip, &HeaderMap::new(), later)
+            .is_none());
+        for i in 0..FAILED_SIG_LIMIT {
+            limiter.record_failed_signature_at(ip, later + Duration::from_secs(i as u64));
+        }
+        assert!(
+            limiter
+                .check_inbox_at(ip, &HeaderMap::new(), later + Duration::from_secs(20))
+                .is_some(),
+            "second ban after the first expired"
+        );
     }
 
     #[test]

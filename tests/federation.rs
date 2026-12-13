@@ -1975,6 +1975,19 @@ async fn club_outbox_pages_create_events_newest_first() {
             .unwrap();
     }
     insert_event_raw(&app, club, "uuid-deleted", Some("2026-12-15T10:00:00Z")).await;
+    // One live note between the events, one deleted note.
+    insert_note_raw(&app, club, "uuid-note", None).await;
+    sqlx::query("UPDATE note SET published = '2027-01-02T12:00:00Z' WHERE uuid = 'uuid-note'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    insert_note_raw(
+        &app,
+        club,
+        "uuid-note-deleted",
+        Some("2026-12-15T10:00:00Z"),
+    )
+    .await;
 
     // Collection document.
     let response = app.get("/v/tv-musterdorf/outbox").await;
@@ -1989,7 +2002,10 @@ async fn club_outbox_pages_create_events_newest_first() {
         collection["id"],
         format!("https://{DOMAIN}/v/tv-musterdorf/outbox")
     );
-    assert_eq!(collection["totalItems"], 3, "deleted event not counted");
+    assert_eq!(
+        collection["totalItems"], 4,
+        "deleted event and note not counted"
+    );
     assert_eq!(
         collection["first"],
         format!("https://{DOMAIN}/v/tv-musterdorf/outbox?page=1")
@@ -2014,7 +2030,7 @@ async fn club_outbox_pages_create_events_newest_first() {
     assert!(page.get("prev").is_none());
     assert!(page.get("next").is_none(), "one page only");
     let items = page["orderedItems"].as_array().expect("orderedItems");
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     let ids: Vec<&str> = items
         .iter()
         .map(|i| i["object"]["id"].as_str().expect("object id"))
@@ -2023,10 +2039,11 @@ async fn club_outbox_pages_create_events_newest_first() {
         ids,
         vec![
             format!("https://{DOMAIN}/e/uuid-3").as_str(),
+            format!("https://{DOMAIN}/n/uuid-note").as_str(),
             format!("https://{DOMAIN}/e/uuid-2").as_str(),
             format!("https://{DOMAIN}/e/uuid-1").as_str(),
         ],
-        "newest published first (§5.4.5)"
+        "newest published first across events and notes (§5.4.5)"
     );
     for (i, item) in items.iter().enumerate() {
         assert_eq!(item["type"], "Create");
@@ -2036,7 +2053,12 @@ async fn club_outbox_pages_create_events_newest_first() {
             "activity id §5.4.5"
         );
         assert_eq!(item["actor"], format!("https://{DOMAIN}/v/tv-musterdorf"));
-        assert_eq!(item["object"]["type"], "Event", "embedded object");
+        let expected_kind = if ids[i].contains("/n/") {
+            "Note"
+        } else {
+            "Event"
+        };
+        assert_eq!(item["object"]["type"], expected_kind, "embedded object");
         assert_eq!(
             item["to"],
             serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])

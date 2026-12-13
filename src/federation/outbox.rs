@@ -64,10 +64,10 @@ struct OutboxPage {
 
 /// `GET /v/{slug}/outbox` – `OrderedCollection` with `totalItems` and `first`
 /// [Spec 5.1]; `?page=N` – `OrderedCollectionPage` with at most 20
-/// `Create{Event}` activities with embedded objects, public and not deleted,
-/// newest `published` first, `next`/`prev` when present; an invalid page →
-/// `404` (§5.4.5). The §5.2 status table applies (404/403/410 for non-active
-/// clubs).
+/// `Create{Event|Note}` activities with embedded objects, public and not
+/// deleted, newest `published` first across both, `next`/`prev` when
+/// present; an invalid page → `404` (§5.4.5). The §5.2 status table applies
+/// (404/403/410 for non-active clubs).
 ///
 /// Spec: §5.2 URL scheme + status table, §5.4.5 Outbox
 pub async fn outbox(
@@ -75,8 +75,8 @@ pub async fn outbox(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     data: FedData,
 ) -> Result<Response> {
-    use crate::db::events::{count_outbox_events, list_outbox_events};
-    use crate::federation::objects::event_object;
+    use crate::db::outbox::{count_outbox_items, list_outbox_items, OutboxItem};
+    use crate::federation::objects::{event_object, note_object};
     use activitypub_federation::protocol::context::WithContext;
 
     let actor = match club_access(&data, &slug, None, false).await? {
@@ -85,7 +85,7 @@ pub async fn outbox(
     };
     let outbox_id = Url::parse(&format!("{}/outbox", actor.ap_id))
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
-    let total = count_outbox_events(&data.db, actor.id).await?;
+    let total = count_outbox_items(&data.db, actor.id).await?;
     let Some(page_raw) = params.get("page") else {
         let first = Url::parse(&format!("{}/outbox?page=1", actor.ap_id))
             .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
@@ -108,16 +108,28 @@ pub async fn outbox(
     if page < 1 || page > max_page {
         return Err(Error::NotFound); // invalid page (§5.4.5)
     }
-    let events = list_outbox_events(&data.db, actor.id, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
-    let mut ordered_items = Vec::with_capacity(events.len());
-    for event in &events {
-        let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
-        let object = event_object(event, &actor, &data.config)?;
-        let object_value = serde_json::to_value(&object)
-            .map_err(|err| Error::Internal(anyhow::anyhow!("serialize event: {err}")))?;
+    let items = list_outbox_items(&data.db, actor.id, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
+    let mut ordered_items = Vec::with_capacity(items.len());
+    for item in &items {
+        let (object_ap_id, object_value) = match item {
+            OutboxItem::Event(event) => {
+                let ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+                let object = event_object(event, &actor, &data.config)?;
+                let value = serde_json::to_value(&object)
+                    .map_err(|err| Error::Internal(anyhow::anyhow!("serialize event: {err}")))?;
+                (ap_id, value)
+            }
+            OutboxItem::Note(note) => {
+                let ap_id = format!("{}/n/{}", data.config.base_url(), note.uuid);
+                let object = note_object(note, &actor, &data.config)?;
+                let value = serde_json::to_value(&object)
+                    .map_err(|err| Error::Internal(anyhow::anyhow!("serialize note: {err}")))?;
+                (ap_id, value)
+            }
+        };
         ordered_items.push(crate::federation::activities::create_activity(
             &actor,
-            &event_ap_id,
+            &object_ap_id,
             &object_value,
         ));
     }

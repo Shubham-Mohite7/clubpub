@@ -343,11 +343,14 @@ async fn ac02_new_event_appears_within_one_minute_with_date_and_place() {
 
 /// AC-03: A Mobilizon instance follows the relay and lists the event publicly.
 ///
-/// Spec: §5.8 AC-03, §5.2 `/relay`, §5.5 Follow to relay [Conv]
+/// Spec: §5.8 AC-03, §5.2 `/relay`, §5.5.3 Follow to relay + backfill [Conv]
 #[tokio::test]
-#[ignore = "spec §5.8 AC-03 – feature F-09 not built yet"]
 async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
-    let app = common::app().await;
+    use clubpub::domain::events::{create_event, EventInput};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let app = common::debug_app().await;
     let response = app
         .request(
             Request::get("/relay")
@@ -360,10 +363,157 @@ async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
     let relay = common::body_json(response).await;
     assert_eq!(relay["type"], "Application");
 
-    todo!(
-        "fake Mobilizon instance: signed Follow to /relay/inbox, receive \
-         Accept, then Announce{{Event}} for a new public event (§5.5)"
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    app.state
+        .federation_coalesce_secs
+        .store(1, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+
+    // An event exists *before* the relay follow: the backfill must list it.
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let backfilled = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Sommerfest".to_owned()),
+            start_local: Some("2027-06-12T14:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+
+    // A fake Mobilizon instance follows the relay.
+    let fake = common::fake::start().await;
+    let follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/relay-1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/relay"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/relay/inbox",
+            common::DOMAIN,
+            follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let relay_actor = clubpub::db::actors::find_actor_by_slug(&app.state.db, "relay")
+        .await
+        .unwrap()
+        .expect("relay row");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = clubpub::db::actors::count_followers(&app.state.db, relay_actor.id)
+            .await
+            .unwrap();
+        if count == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "relay follower not stored in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Accept, then the backfill Announce of the upcoming event, by URI.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let event_id = format!("http://vereine.example/e/{}", backfilled.uuid);
+    let announces = loop {
+        let found: Vec<serde_json::Value> = {
+            let recorded = fake.received.lock().expect("lock");
+            recorded
+                .iter()
+                .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+                .filter(|v| v["type"] == "Announce")
+                .collect()
+        };
+        if !found.is_empty() {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "no backfill Announce delivered");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let announce = &announces[0];
+    assert_eq!(
+        announce["id"],
+        format!("http://vereine.example/relay/announces/{}", backfilled.uuid)
     );
+    assert_eq!(announce["actor"], "http://vereine.example/relay");
+    assert_eq!(announce["object"], serde_json::json!(event_id), "by URI");
+    assert_eq!(
+        announce["to"],
+        serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+    );
+    assert_eq!(
+        announce["cc"],
+        serde_json::json!(["http://vereine.example/relay/followers"])
+    );
+    // The Accept arrived too (before or after the Announce).
+    {
+        let recorded = fake.received.lock().expect("lock");
+        assert!(
+            recorded
+                .iter()
+                .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+                .any(|v| v["type"] == "Accept" && v["actor"] == "http://vereine.example/relay"),
+            "Accept for the relay Follow"
+        );
+    }
+
+    // Publishing: a new public event after the follow → another Announce.
+    let published = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Nikolauslauf".to_owned()),
+            start_local: Some("2027-12-06T09:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let found = {
+            let recorded = fake.received.lock().expect("lock");
+            recorded
+                .iter()
+                .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+                .any(|v| {
+                    v["type"] == "Announce"
+                        && v["id"]
+                            == format!("http://vereine.example/relay/announces/{}", published.uuid)
+                })
+        };
+        if found {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no Announce for the new event");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-04: A Mobilizon user follows a club and sees its events.
@@ -736,9 +886,139 @@ async fn ac10_installation_in_under_15_minutes() {
 ///
 /// Spec: §5.8 AC-11, §5.2, §5.5.3
 #[tokio::test]
-#[ignore = "spec §5.8 AC-11 – F-09 relay not built yet"]
 async fn ac11_relay_is_discoverable_and_backfills_on_follow() {
-    todo!("write together with the feature (spec §5.2, §5.5.3)");
+    use clubpub::domain::events::{create_event, EventInput};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let app = common::debug_app().await;
+
+    // Discovery via NodeInfo: Content-Type application/json and the FEP-2677
+    // Application link to /relay.
+    let response = app.get("/.well-known/nodeinfo").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/json",
+        "Mobilizon rejects other types"
+    );
+    let doc = common::body_json(response).await;
+    let links = doc["links"].as_array().expect("links");
+    let relay_link = links
+        .iter()
+        .find(|l| l["rel"] == "https://www.w3.org/ns/activitystreams#Application")
+        .expect("FEP-2677 link");
+    assert_eq!(relay_link["href"], "http://vereine.example/relay");
+
+    // Discovery via WebFinger acct:relay@domain.
+    let response = app
+        .get("/.well-known/webfinger?resource=acct:relay@vereine.example")
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let jrd = common::body_json(response).await;
+    assert_eq!(jrd["subject"], "acct:relay@vereine.example");
+    let self_link = jrd["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["rel"] == "self")
+        .expect("self link");
+    assert_eq!(self_link["type"], ACTIVITY_JSON);
+    assert_eq!(self_link["href"], "http://vereine.example/relay");
+
+    // One upcoming public event exists before the follow.
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    app.state
+        .federation_coalesce_secs
+        .store(1, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+    let event = create_event(
+        &data,
+        &club,
+        &EventInput {
+            name: Some("Sommerfest".to_owned()),
+            start_local: Some("2027-06-12T14:00".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create_event");
+
+    // A relay Follow gets an Accept and one Announce (by URI) per upcoming
+    // public event (§5.5.3 backfill).
+    let fake = common::fake::start().await;
+    let follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/relay-1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/relay"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/relay/inbox",
+            common::DOMAIN,
+            follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let event_id = format!("http://vereine.example/e/{}", event.uuid);
+    loop {
+        let (accepts, announces): (Vec<_>, Vec<_>) = {
+            let recorded = fake.received.lock().expect("lock");
+            recorded
+                .iter()
+                .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+                .partition(|v| v["type"] == "Accept")
+        };
+        let announces: Vec<_> = announces
+            .into_iter()
+            .filter(|v| v["type"] == "Announce")
+            .collect();
+        if !accepts.is_empty() && announces.iter().any(|a| a["object"] == event_id) {
+            let announce = announces
+                .iter()
+                .find(|a| a["object"] == event_id)
+                .expect("backfill announce");
+            assert_eq!(
+                announce["id"],
+                format!("http://vereine.example/relay/announces/{}", event.uuid)
+            );
+            assert_eq!(announce["actor"], "http://vereine.example/relay");
+            assert_eq!(
+                announce["to"],
+                serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no Accept + backfill Announce in time (accepts: {}, announces: {})",
+            accepts.len(),
+            announces.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-12: Every outgoing Event passes the §5.4.3 validator (enums, name, endTime, Public in to, floats, summary).

@@ -55,6 +55,25 @@ pub async fn list_outbox_events(
     .await
 }
 
+/// Counts upcoming public events of active clubs (relay outbox `totalItems`,
+/// §5.4.5): same filter as [`list_upcoming_public_events`].
+///
+/// Spec: §5.4.5, §5.5.3 Relay
+pub async fn count_upcoming_public_events(
+    pool: &SqlitePool,
+    now: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM event e JOIN actor a ON a.id = e.actor_id
+         WHERE e.deleted IS NULL AND e.status != 'cancelled'
+           AND a.status = 'active' AND a.kind = 'group'
+           AND COALESCE(e.end_time, e.start_time) >= ?",
+    )
+    .bind(now)
+    .fetch_one(pool)
+    .await
+}
+
 /// Lists upcoming public events of active clubs (for the relay backfill,
 /// §5.5.3): not deleted, not cancelled, still running or upcoming
 /// (`COALESCE(end_time, start_time) >= now`, §5.9.2 window test), newest
@@ -76,6 +95,32 @@ pub async fn list_upcoming_public_events(
     )
     .bind(now)
     .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// One page of upcoming public events (relay outbox pages, §5.4.5): same filter
+/// and order as [`list_upcoming_public_events`], at most `limit`, skipping
+/// `offset`.
+///
+/// Spec: §5.4.5, §5.5.3 Relay
+pub async fn list_upcoming_public_events_page(
+    pool: &SqlitePool,
+    now: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Event>, sqlx::Error> {
+    sqlx::query_as::<_, Event>(
+        "SELECT e.* FROM event e JOIN actor a ON a.id = e.actor_id
+         WHERE e.deleted IS NULL AND e.status != 'cancelled'
+           AND a.status = 'active' AND a.kind = 'group'
+           AND COALESCE(e.end_time, e.start_time) >= ?
+         ORDER BY e.start_time ASC, e.uuid ASC
+         LIMIT ? OFFSET ?",
+    )
+    .bind(now)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await
 }

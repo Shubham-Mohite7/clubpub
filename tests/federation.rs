@@ -1777,3 +1777,181 @@ async fn event_route_status_table_and_negotiation() {
         StatusCode::SEE_OTHER
     );
 }
+
+/// Spec: §5.2, §5.4.5, §5.5.3 – `GET /relay/outbox` is an `OrderedCollection`
+/// with `totalItems` and `first`; `?page=1` is an `OrderedCollectionPage`
+/// whose `orderedItems` are the relay's `Announce` activities (by URI) of
+/// upcoming public events; invalid pages → 404.
+#[tokio::test]
+async fn relay_outbox_paged_announces_of_upcoming_public_events() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    insert_event_raw(&app, club, "uuid-upcoming", None).await;
+    insert_event_raw(&app, club, "uuid-deleted", Some("2026-12-15T10:00:00Z")).await;
+    // A past event is not upcoming (§5.9.2 window).
+    sqlx::query(
+        "INSERT INTO event (uuid, actor_id, name, start_time) VALUES ('uuid-past', ?, 'Alt', '2000-01-01T10:00:00Z')",
+    )
+    .bind(club)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+
+    // Collection document.
+    let response = app.get("/relay/outbox").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let collection = common::body_json(response).await;
+    assert_eq!(collection["type"], "OrderedCollection");
+    assert_eq!(collection["id"], "https://vereine.example/relay/outbox");
+    assert_eq!(collection["totalItems"], 1, "only the upcoming live event");
+    assert_eq!(
+        collection["first"],
+        "https://vereine.example/relay/outbox?page=1"
+    );
+
+    // First page: one Announce with the event by URI.
+    let response = app.get("/relay/outbox?page=1").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = common::body_json(response).await;
+    assert_eq!(page["type"], "OrderedCollectionPage");
+    assert_eq!(page["id"], "https://vereine.example/relay/outbox?page=1");
+    assert_eq!(page["partOf"], "https://vereine.example/relay/outbox");
+    assert!(page.get("prev").is_none(), "first page has no prev");
+    assert!(page.get("next").is_none(), "single page has no next");
+    let items = page["orderedItems"].as_array().expect("orderedItems");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["type"], "Announce");
+    assert_eq!(
+        items[0]["id"],
+        "https://vereine.example/relay/announces/uuid-upcoming"
+    );
+    assert_eq!(items[0]["actor"], "https://vereine.example/relay");
+    assert_eq!(
+        items[0]["object"], "https://vereine.example/e/uuid-upcoming",
+        "object by URI (§5.5.3)"
+    );
+    assert_eq!(
+        items[0]["to"],
+        serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+    );
+    assert_eq!(
+        items[0]["cc"],
+        serde_json::json!(["https://vereine.example/relay/followers"])
+    );
+
+    // Invalid pages → 404 (§5.4.5).
+    for uri in [
+        "/relay/outbox?page=2",
+        "/relay/outbox?page=0",
+        "/relay/outbox?page=abc",
+    ] {
+        assert_eq!(app.get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+/// Spec: §5.2, §5.4.5 – `GET /relay/followers` answers an `OrderedCollection`
+/// with only `id` and `totalItems` (no items, privacy).
+#[tokio::test]
+async fn relay_followers_total_items_only() {
+    let app = common::app().await;
+    let response = app.get("/relay/followers").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let collection = common::body_json(response).await;
+    assert_eq!(collection["type"], "OrderedCollection");
+    assert_eq!(collection["id"], "https://vereine.example/relay/followers");
+    assert_eq!(collection["totalItems"], 0);
+    assert!(collection.get("orderedItems").is_none());
+    assert!(collection.get("first").is_none());
+}
+
+/// Spec: §5.2 status table, §5.5.3 – `GET /relay/announces/{uuid}` serves the
+/// relay's `Announce` (AS2), `303` for browsers; unknown event → 404; deleted
+/// event → AS2 410 with `Tombstone` (`formerType: "Announce"`), browser 303;
+/// suspended club → AS2 403, browser 303.
+#[tokio::test]
+async fn relay_announce_serves_announce_and_status_table() {
+    async fn get_as2(app: &common::TestApp, uuid: &str) -> axum::response::Response<Body> {
+        app.request(
+            Request::get(format!("/relay/announces/{uuid}"))
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    let app = common::app().await;
+    let active = app.insert_club("tv-aktiv", "Aktiv", "active").await;
+    let suspended = app.insert_club("tv-susp", "Suspended", "suspended").await;
+    insert_event_raw(&app, active, "uuid-live", None).await;
+    insert_event_raw(&app, active, "uuid-deleted", Some("2026-12-15T10:00:00Z")).await;
+    insert_event_raw(&app, suspended, "uuid-susp", None).await;
+
+    // Live event: AS2 200 with the Announce; browser 303 to the web UI event.
+    let response = get_as2(&app, "uuid-live").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let announce = common::body_json(response).await;
+    assert_eq!(announce["type"], "Announce");
+    assert_eq!(
+        announce["id"],
+        "https://vereine.example/relay/announces/uuid-live"
+    );
+    assert_eq!(announce["actor"], "https://vereine.example/relay");
+    assert_eq!(announce["object"], "https://vereine.example/e/uuid-live");
+    let browser = app.get("/relay/announces/uuid-live").await;
+    assert_eq!(browser.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        browser.headers()[header::LOCATION],
+        "https://vereine.example/termin/uuid-live"
+    );
+
+    // Unknown event → 404 for both variants.
+    assert_eq!(
+        get_as2(&app, "uuid-unknown").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get("/relay/announces/uuid-unknown").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Deleted event → AS2 410 Tombstone (formerType Announce), browser 303.
+    let response = get_as2(&app, "uuid-deleted").await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let tomb = common::body_json(response).await;
+    assert_eq!(tomb["type"], "Tombstone");
+    assert_eq!(tomb["formerType"], "Announce");
+    assert_eq!(
+        tomb["id"],
+        "https://vereine.example/relay/announces/uuid-deleted"
+    );
+    assert_eq!(tomb["deleted"], "2026-12-15T10:00:00Z");
+    assert_eq!(
+        app.get("/relay/announces/uuid-deleted").await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // Suspended club → AS2 403 (no Tombstone, §5.2 rev 3), browser 303.
+    let response = get_as2(&app, "uuid-susp").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "club_suspended");
+    assert_eq!(
+        app.get("/relay/announces/uuid-susp").await.status(),
+        StatusCode::SEE_OTHER
+    );
+}

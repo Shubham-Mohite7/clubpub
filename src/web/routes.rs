@@ -39,6 +39,12 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         // [Conv] relay for Mobilizon
         .route("/relay", get(federation::actors::relay))
         .route("/relay/inbox", post(federation::inbox::relay_inbox))
+        .route("/relay/outbox", get(federation::relay::relay_outbox))
+        .route("/relay/followers", get(federation::relay::relay_followers))
+        .route(
+            "/relay/announces/:uuid",
+            get(federation::relay::relay_announce),
+        )
         // Objects
         .route("/e/:uuid", get(federation::objects::event))
         .route("/n/:uuid", get(federation::objects::note))

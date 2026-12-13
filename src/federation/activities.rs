@@ -7,7 +7,7 @@
 //!
 //! | Activity | Behaviour |
 //! |---|---|
-//! | `Follow` to an active club or the relay | upsert `follower`, enqueue `Accept{object: embedded Follow}` as a `delivery_job` to the follower's personal inbox [Spec 7.5] |
+//! | `Follow` to an active club or the relay | upsert `follower`, enqueue `Accept{object: embedded Follow}` as a `delivery_job` to the follower's personal inbox [Spec 7.5]; for the relay additionally one backfill `Announce` per upcoming public event (§5.5.3) |
 //! | `Undo{Follow}` | delete the follower [Spec 7.5] |
 //! | `Update` of an actor | update `remote_actor` if known |
 //! | `Delete` of an actor by itself | delete its follower rows and `remote_actor` row |
@@ -206,6 +206,23 @@ async fn handle_follow(
         let payload = serde_json::to_string(&accept)
             .map_err(|err| Error::Internal(anyhow::anyhow!("serialize Accept: {err}")))?;
         enqueue_delivery_job(&data.db, local.id, &accept_id, &remote.inbox, &payload).await?;
+    }
+    // Relay backfill: right after the Accept, one `Announce` per upcoming
+    // public event to the new follower's personal inbox (§5.5.3 [Conv:
+    // Mobilizon]) – without it a new Mobilizon instance lists nothing until
+    // the next event.
+    if local.kind == "relay" {
+        let now = now_rfc3339();
+        let events = crate::db::events::list_upcoming_public_events(&data.db, &now, -1).await?;
+        let base = data.config.base_url();
+        for event in events {
+            let event_ap_id = format!("{base}/e/{}", event.uuid);
+            let announce = announce_activity(&local, &base, &event.uuid, &event_ap_id);
+            let announce_id = format!("{base}/relay/announces/{}", event.uuid);
+            let payload = serde_json::to_string(&announce)
+                .map_err(|err| Error::Internal(anyhow::anyhow!("serialize Announce: {err}")))?;
+            enqueue_delivery_job(&data.db, local.id, &announce_id, &remote.inbox, &payload).await?;
+        }
     }
     Ok(())
 }

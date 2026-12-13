@@ -13,6 +13,7 @@ pub mod local_actor;
 pub mod nodeinfo;
 pub mod objects;
 pub mod outbox;
+pub mod relay;
 pub mod remote_actor;
 pub mod signatures;
 pub mod verifier;

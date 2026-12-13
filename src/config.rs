@@ -2,6 +2,7 @@
 //!
 //! Spec: §5.7 Operations, §5.7.2 Configuration
 
+use crate::locale::Locale;
 use serde::Deserialize;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -40,9 +41,12 @@ pub struct Config {
     pub limits: LimitsConfig,
 }
 
-/// `[instance]` section: metadata of the instance.
+/// `[instance]` section: metadata of the instance. The defaults are neutral
+/// (§5.14, ADR 0017): language `en`, timezone `UTC`, no region, country,
+/// bounding box or postal-code rule – an instance sets them in its
+/// configuration (e.g. the Saarland pilot in `demo/config/clubpub.toml`).
 ///
-/// Spec: §5.7.2 Configuration
+/// Spec: §5.7.2 Configuration, §5.14
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct InstanceConfig {
@@ -50,30 +54,40 @@ pub struct InstanceConfig {
     pub name: String,
     /// Instance description (shown by the UI, NodeInfo metadata).
     pub description: String,
-    /// Region for `addressRegion` (§5.4.3, §5.4.1 `location.address`).
-    pub region: String,
-    /// Country for `addressCountry` (§5.4.3, §5.4.1 `location.address`).
-    pub country: String,
-    /// Default time zone of the instance (stored as
+    /// Locale of server-generated text: `en` or `de` (§5.14); an unknown
+    /// value is a configuration error.
+    pub language: Locale,
+    /// Default time zone of the instance (IANA; stored as
     /// `instance.default_timezone`, §5.3).
     pub timezone: String,
     /// Whether registration is open (NodeInfo `openRegistrations`, §5.2).
     pub registration_open: bool,
-    /// Bounding box `[min_lon, min_lat, max_lon, max_lat]` of the region
-    /// (§5.11.6).
-    pub bbox: [f64; 4],
+    /// Optional region for `addressRegion` (§5.4.3, §5.4.1
+    /// `location.address`).
+    pub region: Option<String>,
+    /// Optional country for `addressCountry`, ISO 3166-1 alpha-2 (§5.4.3,
+    /// §5.4.1 `location.address`).
+    pub country: Option<String>,
+    /// Optional bounding box `[min_lon, min_lat, max_lon, max_lat]` of the
+    /// region; coordinates are checked against it only when set (§5.11.6).
+    pub bbox: Option<[f64; 4]>,
+    /// Optional regex a postal code must match (§5.11.6, §5.14); without
+    /// it any 1–16 characters are accepted.
+    pub postal_code_pattern: Option<String>,
 }
 
 impl Default for InstanceConfig {
     fn default() -> Self {
         Self {
-            name: "Vereine im Saarland".to_owned(),
+            name: "ClubPub".to_owned(),
             description: String::new(),
-            region: "Saarland".to_owned(),
-            country: "DE".to_owned(),
-            timezone: "Europe/Berlin".to_owned(),
+            language: Locale::En,
+            timezone: "UTC".to_owned(),
             registration_open: true,
-            bbox: [6.35, 49.1, 7.41, 49.64],
+            region: None,
+            country: None,
+            bbox: None,
+            postal_code_pattern: None,
         }
     }
 }
@@ -109,19 +123,23 @@ pub struct WebConfig {
     pub admin_reports: String,
 }
 
+/// Neutral default `[web]` paths (English, §5.14): an instance points them
+/// at its own UI, e.g. the German pilot sets `club = "/verein/{slug}"`.
+///
+/// Spec: §5.7.2, §5.14
 impl Default for WebConfig {
     fn default() -> Self {
         Self {
             base_url: String::new(),
-            club: "/verein/{slug}".to_owned(),
-            event: "/termin/{uuid}".to_owned(),
-            note: "/mitteilung/{uuid}".to_owned(),
-            verify_email: "/registrieren/bestaetigen?token={token}".to_owned(),
-            reset_password: "/passwort-zuruecksetzen?token={token}".to_owned(),
-            login: "/anmelden".to_owned(),
-            forgot_password: "/passwort-vergessen".to_owned(),
-            admin_club: "/admin/vereine/{id}".to_owned(),
-            admin_reports: "/admin/meldungen".to_owned(),
+            club: "/clubs/{slug}".to_owned(),
+            event: "/events/{uuid}".to_owned(),
+            note: "/notes/{uuid}".to_owned(),
+            verify_email: "/verify-email?token={token}".to_owned(),
+            reset_password: "/reset-password?token={token}".to_owned(),
+            login: "/login".to_owned(),
+            forgot_password: "/forgot-password".to_owned(),
+            admin_club: "/admin/clubs/{id}".to_owned(),
+            admin_reports: "/admin/reports".to_owned(),
         }
     }
 }
@@ -208,30 +226,132 @@ impl Config {
                 self.web.base_url
             );
         }
-        // §5.7.2, §5.11.6: bbox = [min_lon, min_lat, max_lon, max_lat], four
-        // finite numbers with min < max, lon in −180..=180, lat in −90..=90.
-        let [min_lon, min_lat, max_lon, max_lat] = self.instance.bbox;
+        // §5.7.2, §5.14: the instance time zone must be a valid IANA name.
         anyhow::ensure!(
-            self.instance.bbox.iter().all(|v| v.is_finite()),
-            "[instance].bbox must be finite: {:?}",
-            self.instance.bbox
+            self.instance.timezone.parse::<chrono_tz::Tz>().is_ok(),
+            "[instance].timezone must be an IANA time zone name: {:?}",
+            self.instance.timezone
         );
-        anyhow::ensure!(
-            min_lon < max_lon && min_lat < max_lat,
-            "[instance].bbox must be [min_lon, min_lat, max_lon, max_lat] with min < max: {:?}",
-            self.instance.bbox
-        );
-        anyhow::ensure!(
-            (-180.0..=180.0).contains(&min_lon) && (-180.0..=180.0).contains(&max_lon),
-            "[instance].bbox longitude out of −180..=180: {:?}",
-            self.instance.bbox
-        );
-        anyhow::ensure!(
-            (-90.0..=90.0).contains(&min_lat) && (-90.0..=90.0).contains(&max_lat),
-            "[instance].bbox latitude out of −90..=90: {:?}",
-            self.instance.bbox
-        );
+        // §5.7.2, §5.14: country is ISO 3166-1 alpha-2 when set.
+        if let Some(country) = &self.instance.country {
+            anyhow::ensure!(
+                country.len() == 2 && country.chars().all(|c| c.is_ascii_uppercase()),
+                "[instance].country must be an ISO 3166-1 alpha-2 code (two upper-case \
+                 letters): {country:?}"
+            );
+        }
+        // §5.7.2, §5.11.6, §5.14: bbox = [min_lon, min_lat, max_lon,
+        // max_lat], four finite numbers with min < max, lon in
+        // −180..=180, lat in −90..=90 – only checked when set (optional).
+        if let Some([min_lon, min_lat, max_lon, max_lat]) = self.instance.bbox {
+            anyhow::ensure!(
+                [min_lon, min_lat, max_lon, max_lat]
+                    .iter()
+                    .all(|v| v.is_finite()),
+                "[instance].bbox must be finite: {:?}",
+                self.instance.bbox
+            );
+            anyhow::ensure!(
+                min_lon < max_lon && min_lat < max_lat,
+                "[instance].bbox must be [min_lon, min_lat, max_lon, max_lat] with min < max: {:?}",
+                self.instance.bbox
+            );
+            anyhow::ensure!(
+                (-180.0..=180.0).contains(&min_lon) && (-180.0..=180.0).contains(&max_lon),
+                "[instance].bbox longitude out of −180..=180: {:?}",
+                self.instance.bbox
+            );
+            anyhow::ensure!(
+                (-90.0..=90.0).contains(&min_lat) && (-90.0..=90.0).contains(&max_lat),
+                "[instance].bbox latitude out of −90..=90: {:?}",
+                self.instance.bbox
+            );
+        }
+        // §5.7.2, §5.11.6, §5.14: the postal-code pattern must be a valid
+        // regular expression when set.
+        if let Some(pattern) = &self.instance.postal_code_pattern {
+            anyhow::ensure!(
+                regex::Regex::new(pattern).is_ok(),
+                "[instance].postal_code_pattern must be a valid regular expression: {pattern:?}"
+            );
+        }
         Ok(())
+    }
+
+    /// The locale of server-generated text (`[instance] language`,
+    /// §5.14).
+    ///
+    /// Spec: §5.7.2, §5.14
+    pub fn locale(&self) -> Locale {
+        self.instance.language
+    }
+
+    /// The compiled `[instance] postal_code_pattern`, if set (validated at
+    /// load; §5.11.6, §5.14).
+    ///
+    /// Spec: §5.7.2, §5.11.6
+    pub fn postal_code_regex(&self) -> Option<regex::Regex> {
+        self.instance
+            .postal_code_pattern
+            .as_deref()
+            .and_then(|p| regex::Regex::new(p).ok())
+    }
+
+    /// Slugs reserved for the backend and the web UI (§5.3): the fixed
+    /// English list plus the first path segment of every `[web]` template
+    /// (e.g. `verein` for `club = "/verein/{slug}"`), so a club slug never
+    /// collides with a route. Used by registration (P7).
+    ///
+    /// Spec: §5.3 Slugs, §5.7.2 `[web]`
+    pub fn reserved_slugs(&self) -> Vec<String> {
+        const FIXED: [&str; 20] = [
+            "relay",
+            "admin",
+            "api",
+            "inbox",
+            "outbox",
+            "static",
+            "tiles",
+            "healthz",
+            "nodeinfo",
+            "well-known",
+            "map",
+            "events",
+            "clubs",
+            "notes",
+            "login",
+            "logout",
+            "register",
+            "e",
+            "n",
+            "v",
+        ];
+        let mut slugs: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
+        for template in [
+            &self.web.club,
+            &self.web.event,
+            &self.web.note,
+            &self.web.verify_email,
+            &self.web.reset_password,
+            &self.web.login,
+            &self.web.forgot_password,
+            &self.web.admin_club,
+            &self.web.admin_reports,
+        ] {
+            // First path segment of the template, without query string.
+            if let Some(segment) = template
+                .strip_prefix('/')
+                .unwrap_or(template)
+                .split(['/', '?'])
+                .next()
+                .filter(|s| !s.is_empty())
+            {
+                slugs.push(segment.to_owned());
+            }
+        }
+        slugs.sort();
+        slugs.dedup();
+        slugs
     }
 
     /// Path of the SQLite database.
@@ -357,29 +477,26 @@ mod tests {
             config.database_path(),
             PathBuf::from("./data/clubpub.sqlite")
         );
-        // §5.7.2: [instance] and [web] defaults.
-        assert_eq!(config.instance.name, "Vereine im Saarland");
+        // §5.7.2, §5.14: neutral [instance] and [web] defaults.
+        assert_eq!(config.instance.name, "ClubPub");
         assert_eq!(config.instance.description, "");
-        assert_eq!(config.instance.region, "Saarland");
-        assert_eq!(config.instance.country, "DE");
-        assert_eq!(config.instance.timezone, "Europe/Berlin");
+        assert_eq!(config.instance.language, Locale::En);
+        assert_eq!(config.instance.timezone, "UTC");
         assert!(config.instance.registration_open);
-        assert_eq!(config.instance.bbox, [6.35, 49.1, 7.41, 49.64]);
-        assert_eq!(config.web.club, "/verein/{slug}");
-        assert_eq!(config.web.event, "/termin/{uuid}");
-        assert_eq!(config.web.note, "/mitteilung/{uuid}");
-        assert_eq!(
-            config.web.verify_email,
-            "/registrieren/bestaetigen?token={token}"
-        );
-        assert_eq!(
-            config.web.reset_password,
-            "/passwort-zuruecksetzen?token={token}"
-        );
-        assert_eq!(config.web.login, "/anmelden");
-        assert_eq!(config.web.forgot_password, "/passwort-vergessen");
-        assert_eq!(config.web.admin_club, "/admin/vereine/{id}");
-        assert_eq!(config.web.admin_reports, "/admin/meldungen");
+        assert_eq!(config.instance.region, None);
+        assert_eq!(config.instance.country, None);
+        assert_eq!(config.instance.bbox, None);
+        assert_eq!(config.instance.postal_code_pattern, None);
+        assert_eq!(config.locale(), Locale::En);
+        assert_eq!(config.web.club, "/clubs/{slug}");
+        assert_eq!(config.web.event, "/events/{uuid}");
+        assert_eq!(config.web.note, "/notes/{uuid}");
+        assert_eq!(config.web.verify_email, "/verify-email?token={token}");
+        assert_eq!(config.web.reset_password, "/reset-password?token={token}");
+        assert_eq!(config.web.login, "/login");
+        assert_eq!(config.web.forgot_password, "/forgot-password");
+        assert_eq!(config.web.admin_club, "/admin/clubs/{id}");
+        assert_eq!(config.web.admin_reports, "/admin/reports");
         assert_eq!(config.web_base_url(), "https://vereine.example");
         // §5.7.2: [limits] defaults.
         assert_eq!(config.limits.delivery_concurrency, 16);
@@ -469,13 +586,22 @@ mod tests {
         assert!(Config::parse(&text).is_err(), "https rejected in debug");
     }
 
-    /// Spec: §5.7.2, §5.11.6 – `[instance] bbox` = [min_lon, min_lat, max_lon,
-    /// max_lat], 4 finite numbers, min < max, lon −180..180, lat −90..90.
+    /// Spec: §5.7.2, §5.11.6, §5.14 – `[instance] bbox` is optional; when
+    /// set it is [min_lon, min_lat, max_lon, max_lat], 4 finite numbers,
+    /// min < max, lon −180..180, lat −90..90. `country` is ISO 3166-1
+    /// alpha-2 when set; `language` must be a bundled locale; `timezone`
+    /// must be an IANA name; `postal_code_pattern` must be a valid regex.
     #[test]
-    fn instance_bbox_is_validated() {
-        assert!(Config::parse(MINIMAL).is_ok(), "default bbox");
-        let ok = format!("{MINIMAL}[instance]\nbbox = [6.0, 49.0, 8.0, 50.0]\n");
-        assert!(Config::parse(&ok).is_ok());
+    fn instance_fields_are_validated() {
+        // Neutral defaults: no bbox/region/country/pattern needed.
+        assert!(Config::parse(MINIMAL).is_ok(), "neutral defaults");
+        let ok = format!(
+            "{MINIMAL}[instance]\nbbox = [6.0, 49.0, 8.0, 50.0]\nregion = \"Saarland\"\ncountry = \"DE\"\nlanguage = \"de\"\ntimezone = \"Europe/Berlin\"\npostal_code_pattern = \"^[0-9]{{5}}$\"\n"
+        );
+        let config = Config::parse(&ok).unwrap();
+        assert_eq!(config.locale(), Locale::De);
+        assert_eq!(config.instance.bbox, Some([6.0, 49.0, 8.0, 50.0]));
+        assert!(config.postal_code_regex().is_some());
 
         for bad in [
             "[8.0, 49.0, 6.0, 50.0]",     // min_lon > max_lon
@@ -488,53 +614,111 @@ mod tests {
             let text = format!("{MINIMAL}[instance]\nbbox = {bad}\n");
             assert!(Config::parse(&text).is_err(), "{bad} must be rejected");
         }
+        for (field, bad) in [
+            ("country", "\"de\""),                // not alpha-2 upper
+            ("country", "\"DEU\""),               // 3 letters
+            ("language", "\"fr\""),               // unknown locale
+            ("timezone", "\"Mars/Olympus\""),     // not IANA
+            ("postal_code_pattern", "\"([0-9\""), // invalid regex
+        ] {
+            let text = format!("{MINIMAL}[instance]\n{field} = {bad}\n");
+            assert!(
+                Config::parse(&text).is_err(),
+                "{field} = {bad} must be rejected"
+            );
+        }
     }
 
-    /// Spec: §5.7.2 – path templates with `{slug}`, `{uuid}`, `{token}` and
-    /// `{id}` are filled into the web UI URLs.
+    /// Spec: §5.3 Slugs, §5.7.2 `[web]` – reserved slugs are the fixed
+    /// English list of §5.3 plus the first path segment of every `[web]`
+    /// template.
+    #[test]
+    fn reserved_slugs_cover_fixed_list_and_web_paths() {
+        let config = Config::parse(MINIMAL).unwrap();
+        let slugs = config.reserved_slugs();
+        for fixed in [
+            "relay",
+            "admin",
+            "api",
+            "inbox",
+            "outbox",
+            "static",
+            "tiles",
+            "healthz",
+            "nodeinfo",
+            "well-known",
+            "map",
+            "events",
+            "clubs",
+            "notes",
+            "login",
+            "logout",
+            "register",
+            "e",
+            "n",
+            "v",
+        ] {
+            assert!(slugs.iter().any(|s| s == fixed), "{fixed} reserved");
+        }
+        // English defaults contribute their first segments.
+        for seg in ["clubs", "events", "notes", "verify-email", "login"] {
+            assert!(slugs.iter().any(|s| s == seg), "{seg} reserved");
+        }
+        // German pilot templates contribute theirs.
+        let text =
+            format!("{MINIMAL}[web]\nclub = \"/verein/{{slug}}\"\nevent = \"/termin/{{uuid}}\"\n");
+        let config = Config::parse(&text).unwrap();
+        let slugs = config.reserved_slugs();
+        assert!(slugs.iter().any(|s| s == "verein"));
+        assert!(slugs.iter().any(|s| s == "termin"));
+    }
+
+    /// Spec: §5.7.2, §5.14 – path templates with `{slug}`, `{uuid}`,
+    /// `{token}` and `{id}` are filled into the web UI URLs; the default
+    /// `[web]` paths are English.
     #[test]
     fn web_url_templates_are_filled() {
         let config = Config::parse(MINIMAL).unwrap();
         assert_eq!(
             config.web_club_url("tv-musterdorf"),
-            "https://vereine.example/verein/tv-musterdorf"
+            "https://vereine.example/clubs/tv-musterdorf"
         );
         assert_eq!(
             config.web_event_url("3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a"),
-            "https://vereine.example/termin/3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a"
+            "https://vereine.example/events/3f6c1a9e-6b0e-4d5e-9a3c-2b1f0c9d8e7a"
         );
         assert_eq!(
             config.web_note_url("abc"),
-            "https://vereine.example/mitteilung/abc"
+            "https://vereine.example/notes/abc"
         );
         assert_eq!(
             config.web_verify_email_url("tok123"),
-            "https://vereine.example/registrieren/bestaetigen?token=tok123"
+            "https://vereine.example/verify-email?token=tok123"
         );
         assert_eq!(
             config.web_reset_password_url("tok123"),
-            "https://vereine.example/passwort-zuruecksetzen?token=tok123"
+            "https://vereine.example/reset-password?token=tok123"
         );
-        assert_eq!(config.web_login_url(), "https://vereine.example/anmelden");
+        assert_eq!(config.web_login_url(), "https://vereine.example/login");
         assert_eq!(
             config.web_forgot_password_url(),
-            "https://vereine.example/passwort-vergessen"
+            "https://vereine.example/forgot-password"
         );
         assert_eq!(
             config.web_admin_club_url(42),
-            "https://vereine.example/admin/vereine/42"
+            "https://vereine.example/admin/clubs/42"
         );
         assert_eq!(
             config.web_admin_reports_url(),
-            "https://vereine.example/admin/meldungen"
+            "https://vereine.example/admin/reports"
         );
 
-        // Custom templates of another UI.
-        let text = format!("{MINIMAL}[web]\nclub = \"/c/{{slug}}\"\n");
+        // Custom templates of another UI (e.g. the German pilot).
+        let text = format!("{MINIMAL}[web]\nclub = \"/verein/{{slug}}\"\n");
         let config = Config::parse(&text).unwrap();
         assert_eq!(
             config.web_club_url("tv-musterdorf"),
-            "https://vereine.example/c/tv-musterdorf"
+            "https://vereine.example/verein/tv-musterdorf"
         );
     }
 }

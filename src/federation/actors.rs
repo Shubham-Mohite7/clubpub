@@ -366,7 +366,7 @@ pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result
 /// coordinates **or** any address field. `name` is the address line
 /// (`street, postal_code locality`, empty parts left out); `latitude`/
 /// `longitude` only when both are set, as floats; `address` is a
-/// `PostalAddress` with `addressRegion`/`addressCountry` from `[instance]`
+/// `PostalAddress` with `addressRegion`/`addressCountry` from `[instance]` (omitted when not configured, §5.14)
 /// (empty fields omitted).
 ///
 /// Spec: §5.4.1 Club (`location`), §5.4 general rules (floats)
@@ -395,8 +395,8 @@ fn club_location(
             street_address: non_empty(actor.street.as_deref()),
             postal_code: non_empty(actor.postal_code.as_deref()),
             address_locality: non_empty(actor.locality.as_deref()),
-            address_region: non_empty(Some(config.instance.region.as_str())),
-            address_country: non_empty(Some(config.instance.country.as_str())),
+            address_region: non_empty(config.instance.region.as_deref()),
+            address_country: non_empty(config.instance.country.as_deref()),
         })
     } else {
         None

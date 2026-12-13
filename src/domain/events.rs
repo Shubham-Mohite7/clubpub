@@ -170,9 +170,11 @@ pub(crate) fn validate_coordinates(
     match (lat, lon) {
         (None, None) => Ok((None, None)),
         (Some(lat), Some(lon)) => {
-            let [min_lon, min_lat, max_lon, max_lat] = config.instance.bbox;
-            if !(min_lon..=max_lon).contains(&lon) || !(min_lat..=max_lat).contains(&lat) {
-                return Err(DomainError::validation("location", "outside_region"));
+            // §5.11.6, §5.14: checked against `[instance] bbox` only when set.
+            if let Some([min_lon, min_lat, max_lon, max_lat]) = config.instance.bbox {
+                if !(min_lon..=max_lon).contains(&lon) || !(min_lat..=max_lat).contains(&lat) {
+                    return Err(DomainError::validation("location", "outside_region"));
+                }
             }
             Ok((
                 Some((lat * 1e6).round() / 1e6),

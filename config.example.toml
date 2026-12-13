@@ -1,5 +1,7 @@
-# ClubPub – example configuration (spec §5.7)
-# Copy to config.toml and adjust: cp config.example.toml config.toml
+# ClubPub – example configuration (spec §5.7). Neutral defaults (§5.14, ADR
+# 0017): copy to config.toml and set your instance's values – the Saarland
+# pilot values are shown as commented examples.
+# cp config.example.toml config.toml
 
 # Public host name of the instance, without scheme and port.
 # Determines actor IDs (https://<domain>/v/<slug>) and WebFinger addresses (acct:<slug>@<domain>).
@@ -17,31 +19,37 @@ admin_email = "admin@vereine.example"
 # Development only: allows federation over http and with localhost.
 debug = false
 
-# Optional [instance] section; the values shown are the defaults (spec §5.7.2).
+# Optional [instance] section; the values shown are the neutral defaults
+# (spec §5.7.2, §5.14). Set region, country, bbox and postal_code_pattern for
+# your region – the Saarland pilot uses the commented values.
 [instance]
-name = "Vereine im Saarland"
+name = "ClubPub"
 description = ""               # shown by the UI, NodeInfo metadata
-region = "Saarland"            # addressRegion of events (§5.4.3)
-country = "DE"                 # addressCountry of events (§5.4.3)
-timezone = "Europe/Berlin"    # stored as instance.default_timezone (§5.3)
+language = "en"                # locale of server-generated text: "en" or "de" (§5.14)
+timezone = "UTC"               # default event time zone (IANA); stored as instance.default_timezone (§5.3)
 registration_open = true       # NodeInfo openRegistrations, register endpoint
-bbox = [6.35, 49.1, 7.41, 49.64]   # [min_lon, min_lat, max_lon, max_lat] of the region (§5.11.6)
+# region = "Saarland"          # addressRegion of club/event locations (§5.4.1, §5.4.3)
+# country = "DE"             # addressCountry, ISO 3166-1 alpha-2
+# bbox = [6.35, 49.1, 7.41, 49.64]   # [min_lon, min_lat, max_lon, max_lat]; coordinates are checked against it (§5.11.6)
+# postal_code_pattern = "^[0-9]{5}$" # regex a postal code must match; without it any 1–16 characters (§5.11.6)
 
 # Optional [web] section: URLs of the web UI (ADR 0009). base_url must equal
 # https://{domain} exactly (http://{domain} when debug = true): no path, no
 # trailing slash, no port (§5.3, §5.7.2). It defaults to that value.
-# The paths are templates with {slug}, {uuid}, {token} and {id}.
+# The paths are templates with {slug}, {uuid}, {token} and {id}; the defaults
+# below are English (§5.14). The German pilot UI sets e.g.
+# club = "/verein/{slug}", event = "/termin/{uuid}", note = "/mitteilung/{uuid}".
 [web]
 base_url = "https://vereine.example"
-club = "/verein/{slug}"
-event = "/termin/{uuid}"
-note = "/mitteilung/{uuid}"
-verify_email = "/registrieren/bestaetigen?token={token}"
-reset_password = "/passwort-zuruecksetzen?token={token}"
-login = "/anmelden"
-forgot_password = "/passwort-vergessen"
-admin_club = "/admin/vereine/{id}"
-admin_reports = "/admin/meldungen"
+club = "/clubs/{slug}"
+event = "/events/{uuid}"
+note = "/notes/{uuid}"
+verify_email = "/verify-email?token={token}"
+reset_password = "/reset-password?token={token}"
+login = "/login"
+forgot_password = "/forgot-password"
+admin_club = "/admin/clubs/{id}"
+admin_reports = "/admin/reports"
 
 # Optional [limits] section; the values shown are the defaults (spec §5.7.2).
 # trusted_proxies are the IP addresses of the reverse proxy (Caddy); only from

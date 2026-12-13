@@ -340,6 +340,7 @@ dependencies = [
  "httpdate",
  "icalendar",
  "rand 0.8.8",
+ "regex",
  "reqwest",
  "reqwest-middleware",
  "rsa",

@@ -35,7 +35,58 @@ pub struct TestApp {
 }
 
 /// Base configuration of a test instance (domain `vereine.example`).
+///
+/// The core is region- and language-neutral (§5.14): tests that need a
+/// region or a language configure them explicitly – this base config sets
+/// the German pilot values (like `demo/config/clubpub.toml`), so most
+/// tests keep their expectations.
 pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
+    Config {
+        domain: DOMAIN.to_owned(),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        data_dir: data_dir.into(),
+        admin_email: "admin@vereine.example".to_owned(),
+        debug: false,
+        instance: pilot_instance_config(),
+        web: pilot_web_config(),
+        smtp: None,
+        limits: Default::default(),
+    }
+}
+
+/// `[instance]` of the German pilot, set explicitly in tests (§5.14).
+pub fn pilot_instance_config() -> clubpub::config::InstanceConfig {
+    clubpub::config::InstanceConfig {
+        name: "Vereine im Saarland".to_owned(),
+        description: String::new(),
+        language: clubpub::locale::Locale::De,
+        timezone: "Europe/Berlin".to_owned(),
+        registration_open: true,
+        region: Some("Saarland".to_owned()),
+        country: Some("DE".to_owned()),
+        bbox: Some([6.35, 49.1, 7.41, 49.64]),
+        postal_code_pattern: Some("^[0-9]{5}$".to_owned()),
+    }
+}
+
+/// `[web]` paths of the German pilot UI, set explicitly in tests (§5.14).
+pub fn pilot_web_config() -> clubpub::config::WebConfig {
+    clubpub::config::WebConfig {
+        base_url: String::new(),
+        club: "/verein/{slug}".to_owned(),
+        event: "/termin/{uuid}".to_owned(),
+        note: "/mitteilung/{uuid}".to_owned(),
+        verify_email: "/registrieren/bestaetigen?token={token}".to_owned(),
+        reset_password: "/passwort-zuruecksetzen?token={token}".to_owned(),
+        login: "/anmelden".to_owned(),
+        forgot_password: "/passwort-vergessen".to_owned(),
+        admin_club: "/admin/vereine/{id}".to_owned(),
+        admin_reports: "/admin/meldungen".to_owned(),
+    }
+}
+
+/// Neutral test configuration (the §5.14 defaults: `en`, `UTC`, no region).
+pub fn neutral_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
     Config {
         domain: DOMAIN.to_owned(),
         listen: "127.0.0.1:0".parse().unwrap(),

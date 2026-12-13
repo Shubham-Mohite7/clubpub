@@ -467,7 +467,11 @@ mod tests {
             data_dir: std::path::PathBuf::from("/tmp/clubpub-test"),
             admin_email: "admin@vereine.example".to_owned(),
             debug: true,
-            instance: Default::default(),
+            // §5.14: tests that need a time zone set it explicitly.
+            instance: crate::config::InstanceConfig {
+                timezone: "Europe/Berlin".to_owned(),
+                ..Default::default()
+            },
             web: Default::default(),
             smtp: None,
             limits: Default::default(),

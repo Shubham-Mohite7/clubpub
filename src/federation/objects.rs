@@ -263,8 +263,8 @@ pub fn event_object(event: &Event, club: &Actor, config: &Config) -> Result<Even
             street_address: street.map(|s| s.to_owned()),
             postal_code: postal_code.map(|s| s.to_owned()),
             address_locality: locality.map(|s| s.to_owned()),
-            address_region: Some(config.instance.region.clone()),
-            address_country: Some(config.instance.country.clone()),
+            address_region: config.instance.region.clone(),
+            address_country: config.instance.country.clone(),
         })
     } else {
         None

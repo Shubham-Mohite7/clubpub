@@ -51,6 +51,8 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.11.7 | Mails: list of triggers, recipients and German texts. |
 | 2026-12-13 | §5.7.5 | Releases, upgrades with automatic pre-migration backup, restore procedure, backups contain private keys. |
 | 2026-12-13 | §5.8.1, §0.3 | Interoperability test protocol; Q-08 approach decided (staging instance with public domain plus a manual protocol per release). AC-30 and AC-31 added. |
+| 2026-12-13 | §5.13, §5.11.1 | Terms of use („Nutzungsregeln“): file from `[legal] terms_path`, versioned by hash, served by the API; minimum content listed. |
+| 2026-12-13 | §5.10.1, §5.10.3, §5.12 | Search `q` semantics; data export `GET /api/v1/me/export`; synchronised server clock required. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -291,7 +293,7 @@ a later migration.
 letter, no trailing or double hyphen; unique; immutable. Reserved and refused
 at registration: `relay admin api inbox outbox static tiles healthz nodeinfo
 well-known karte termine vereine verein termin mitteilung konto anmelden
-abmelden registrieren impressum datenschutz ueber e n v`. A rejected slug is
+abmelden registrieren impressum datenschutz nutzungsregeln ueber e n v`. A rejected slug is
 released 30 days after rejection; the slug of a deleted club is never reused
 (the row stays with status `deleted`).
 
@@ -831,6 +833,7 @@ operator_name = "..."
 operator_address = "..."
 operator_email = "..."
 operator_representative = ""   # for associations
+terms_path = "terms.md"       # terms of use, relative to data_dir (§5.13)
 
 [limits]                       # optional, defaults shown
 delivery_concurrency = 16
@@ -1158,6 +1161,10 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
   (validation), `429` (with `Retry-After`). The UI translates codes into German.
 - Lists: `page` (from 1) and `per_page` (default 20, max 100); response
   `{"items": […], "page", "per_page", "total"}`.
+- Search `q`: 2–100 characters, case-insensitive substring match (SQLite
+  `LIKE` with escaped `%` and `_`, Unicode lower-casing in code). Clubs: name
+  and locality. Events: name, location name, locality and club name. No
+  full-text index in the MVP; results keep the endpoint's normal order.
 - Breaking changes need `/api/v2`; additive changes are allowed in `v1`.
 
 #### 5.10.2 Origin, sessions and CSRF
@@ -1179,6 +1186,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 |---|---|
 | `GET /api/v1/instance` | Name, description, domain, region, `registration_open`, legal data from `[legal]`, `smtp_enabled` |
 | `GET /api/v1/categories` | §5.9.6 with labels |
+| `GET /api/v1/terms` | Terms of use: `{version, text}` (§5.13) |
 | `GET /api/v1/clubs` | Active clubs; `category`, `place`, `q` (name), paging |
 | `GET /api/v1/clubs/{slug}` | Club profile, follower count, handle `@slug@domain` |
 | `GET /api/v1/clubs/{slug}/events`, `/notes` | Upcoming events, announcements |
@@ -1212,6 +1220,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 | `POST /api/v1/me/inbox/{id}/report` | Report a remote item |
 | `PUT /api/v1/me/password` | `{current, new}`; revokes other sessions |
 | `PUT /api/v1/me/email` | `{email, password}`; new verification |
+| `GET /api/v1/me/export` | Data export as JSON (§5.13); at most once per hour |
 
 **Admin** (role admin)
 
@@ -1429,7 +1438,8 @@ Self-declaration (stored verbatim with version and time in `account`):
 „Wir sind ein Verein mit Sitz im Saarland. Ich bin berechtigt, den Verein im
 Internet zu vertreten. Die Angaben sind richtig. Der Verein verfolgt keine
 verfassungsfeindlichen oder strafbaren Zwecke und akzeptiert die
-Nutzungsregeln. Die eingegebenen Kontaktdaten dürfen veröffentlicht werden.“
+Nutzungsregeln. Die eingegebenen Kontaktdaten dürfen veröffentlicht werden.“ The rules it
+refers to are the terms of use (§5.13).
 
 Flow:
 
@@ -1610,6 +1620,11 @@ then logged (without the address) and stored in `pending_mail`.
   credentials in URLs; at most 3 redirects, each re-checked; response max
   1 MiB; fetched actors cached, refetched at most every 5 min per URL.
   `debug = true` disables the address checks and allows `http`.
+- **Clock:** the server clock must be synchronised (NTP, e.g.
+  `systemd-timesyncd`), because inbound signatures are checked against a ±1 h
+  window (§5.5.4) and outgoing `Date` headers are checked the same way by
+  others. `clubpub serve` logs a warning at startup if `timedatectl` reports
+  the clock as unsynchronised (best effort, Linux only).
 - **HTTP headers on API responses:** `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`. The web UI sets its own CSP (reference UI:
   `default-src 'self'; img-src 'self' data:; frame-ancestors 'none'`).
@@ -1647,6 +1662,25 @@ then logged (without the address) and stored in `pending_mail`.
 | IP addresses | reverse proxy log only | at most 7 days |
 
 - **Deletion** of a club is the Art. 17 path: §5.11.5.
+- **Export** (Art. 15 and 20 GDPR): `GET /api/v1/me/export` returns one JSON
+  document with the account (email, dates, declaration), the club profile, all
+  events and notes including past ones (plain-text source and generated HTML),
+  the follower count and the inbox items. Follower URIs are not exported
+  (third-party data); deleted objects are not included.
+- **Terms of use („Nutzungsregeln“):** text file at `[legal] terms_path`
+  (Markdown, German), maintained by the operator; required unless
+  `debug = true`. Its version is the first 12 hex digits of its SHA-256; the
+  API serves `{version, text}` at `GET /api/v1/terms`, and the reference UI
+  shows it at `/nutzungsregeln`. Registration stores the accepted version
+  (`account.declaration_version`); a request with an outdated version gets
+  `422` (`fields.declaration_version = "outdated"`). When the file changes,
+  existing clubs are not asked again in the MVP; the operator informs them by
+  mail. Minimum content: who may register (clubs with seat in the region),
+  what may be published (club events and announcements, no advertising for
+  third parties, no unlawful content), that content is copied to other
+  servers, moderation rights of the operator (suspend, delete), contact for
+  complaints, and the operator's liability limits. A template ships as
+  `docs/terms.example.md` (to be reviewed by a lawyer, Q-06).
 
 ## 6. Sources
 

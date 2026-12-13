@@ -313,7 +313,8 @@ pub fn event_object(event: &Event, club: &Actor, config: &Config) -> Result<Even
         summary,
         media_type: "text/html".to_owned(),
         content: content.clone(),
-        content_map: HashMap::from([("de".to_owned(), content)]),
+        // §5.14: contentMap key and inLanguage are the instance language.
+        content_map: HashMap::from([(config.locale().tag().to_owned(), content)]),
         start_time: fmt_local(&start_local),
         end_time: fmt_local(&end_local),
         timezone: event.timezone.clone(),
@@ -322,7 +323,7 @@ pub fn event_object(event: &Event, club: &Actor, config: &Config) -> Result<Even
         ical_status: status.to_owned(),
         event_status: event_status.to_owned(),
         category,
-        in_language: "de".to_owned(),
+        in_language: config.locale().tag().to_owned(),
         join_mode: "external".to_owned(),
         external_participation_url: Url::parse(&web_url)
             .map_err(|err| Error::Internal(anyhow::anyhow!("web url: {err}")))?,
@@ -438,8 +439,9 @@ pub fn validate_event_object(value: &serde_json::Value) -> Vec<String> {
 }
 
 /// Announcement as AS2 `Note`: `id` = `{base_url}/n/{uuid}`, `url` = web UI
-/// announcement URL, `attributedTo` = club, `content` and `contentMap.de`
-/// (HTML from the plain-text source, §5.11.4), `published`, `updated`,
+/// announcement URL, `attributedTo` = club, `content` and
+/// `contentMap.{language}` (`{language}` = `[instance] language`, §5.14; HTML
+/// from the plain-text source, §5.11.4), `published`, `updated`,
 /// `sensitive: false`, `to: [Public]`, `cc: [club followers]`. No `summary`
 /// (Mastodon would show it as a content warning on a Note) [Spec].
 ///
@@ -482,8 +484,9 @@ pub fn note_object(
     let followers = Url::parse(&format!("{}/followers", club.ap_id))
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid ap_id in database: {err}")))?;
     let content = crate::domain::text::plain_text_to_html(&note.content);
+    // §5.14: contentMap key is the instance language.
     let mut content_map = HashMap::new();
-    content_map.insert("de".to_owned(), content.clone());
+    content_map.insert(config.locale().tag().to_owned(), content.clone());
     Ok(NoteObject {
         kind: NoteType::Note,
         id,

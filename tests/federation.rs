@@ -2252,6 +2252,56 @@ async fn insert_note_raw(app: &common::TestApp, club_id: i64, uuid: &str, delete
     }
 }
 
+/// Spec: §5.14, §5.4.3, §5.4.4 – with a neutral configuration (language
+/// `en`, no region/country), the Event's `contentMap` key and
+/// `inLanguage` are `en`, the date/place line is English, and the address
+/// has no `addressRegion`/`addressCountry`.
+#[tokio::test]
+async fn objects_use_instance_language_and_omit_unconfigured_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = common::app_with_config(common::neutral_config(dir.path())).await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let club = clubpub::db::actors::find_actor_by_id(&app.state.db, club_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut event = common::test_event_row("uuid-en", "2027-05-01T10:00:00Z", None, false);
+    event.actor_id = club_id;
+    event.content = "Kaffee und Kuchen.".to_owned();
+    let object =
+        clubpub::federation::objects::event_object(&event, &club, &app.state.config).unwrap();
+    let value = serde_json::to_value(&object).unwrap();
+    assert_eq!(value["inLanguage"], "en");
+    assert_eq!(value["contentMap"]["en"], value["content"]);
+    assert!(value["contentMap"].get("de").is_none(), "{value}");
+    let summary = value["summary"].as_str().unwrap();
+    // 2027-05-01T10:00:00Z = 12:00 in Europe/Berlin → English date line.
+    assert!(summary.contains("1 May 2027, 12:00"), "{summary}");
+    let address = &value["location"]["address"];
+    assert_eq!(address["streetAddress"], "Hauptstr. 1");
+    assert!(address.get("addressRegion").is_none(), "{address}");
+    assert!(address.get("addressCountry").is_none(), "{address}");
+
+    // The Note likewise uses the instance language for contentMap.
+    let note = clubpub::db::models::Note {
+        uuid: "uuid-note-en".to_owned(),
+        actor_id: club_id,
+        content: "Hallo".to_owned(),
+        published: "2027-05-01T10:00:00Z".to_owned(),
+        updated: None,
+        deleted: None,
+        likes_count: 0,
+        announces_count: 0,
+    };
+    let note_obj =
+        clubpub::federation::objects::note_object(&note, &club, &app.state.config).unwrap();
+    let note_value = serde_json::to_value(&note_obj).unwrap();
+    assert_eq!(note_value["contentMap"]["en"], note_value["content"]);
+    assert!(note_value["contentMap"].get("de").is_none());
+}
+
 /// Spec: §5.4.4 – `GET /n/{uuid}` serves the AS2 `Note` with `id`
 /// `{base_url}/n/{uuid}`, `url` = web UI note URL, `attributedTo` = club,
 /// `content` and `contentMap.de` (HTML from the plain text), `published`,

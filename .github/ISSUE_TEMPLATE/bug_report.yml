@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as the spec says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! For security problems please use **Security → Report a vulnerability** instead of an issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Steps, requests (curl), configuration snippets. Remove secrets and private data.
+      render: shell
+  - type: input
+    id: spec
+    attributes:
+      label: Spec section
+      description: If you know it, the section of docs/spec.md that describes the expected behaviour (e.g. §5.5.4).
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: e.g. main @ 3985a0d
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: text

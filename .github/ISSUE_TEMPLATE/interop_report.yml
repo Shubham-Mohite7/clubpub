@@ -1,0 +1,37 @@
+name: Interoperability report
+description: Results of testing ClubPub with Mastodon, Mobilizon or another Fediverse server
+labels: [interop]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Interop testing is what proves ClubPub works. The checklist in spec §5.8.1 describes the steps.
+  - type: input
+    id: software
+    attributes:
+      label: Remote software and version
+      placeholder: e.g. Mastodon 4.5.2, Mobilizon 5.3.0
+    validations:
+      required: true
+  - type: input
+    id: clubpub
+    attributes:
+      label: ClubPub version or commit
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked?
+      options:
+        - label: Finding the club (search / WebFinger)
+        - label: Following and unfollowing
+        - label: New event shows up with date and place
+        - label: Event update and deletion arrive
+        - label: Replies reach the club
+        - label: Relay follow from a Mobilizon instance lists the events
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What did not work? Screenshots, activity JSON, log lines.

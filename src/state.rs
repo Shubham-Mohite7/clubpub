@@ -34,9 +34,13 @@ pub struct AppState {
     /// Spec: §5.11.3
     pub federation_coalesce_secs: Arc<AtomicU64>,
     /// HTTP client for deliveries (§5.6): connect 5 s, total 10 s, no
-    /// redirects. One per application, so its connection pool lives in the
-    /// runtime that serves the application (not a process-wide static).
+    /// redirects, DNS pinned to SSRF-checked addresses (§5.12). One per
+    /// application, so its connection pool lives in the runtime that serves
+    /// the application (not a process-wide static).
     pub delivery_client: reqwest::Client,
+    /// In-memory rate limits of the inboxes (§5.12); no IPs in the
+    /// database or logs (§5.7.3, §5.13).
+    pub rate_limiter: Arc<crate::ratelimit::RateLimiter>,
 }
 
 impl AppState {
@@ -45,6 +49,7 @@ impl AppState {
         // §5.12: the delivery client pins DNS to SSRF-checked addresses
         // unless `debug` is set.
         let delivery_client = crate::delivery::worker::delivery_client(config.debug);
+        let inbox_per_minute = config.limits.inbox_per_minute_per_ip;
         Self {
             config: Arc::new(config),
             db,
@@ -54,6 +59,7 @@ impl AppState {
                 crate::domain::events::FEDERATE_AFTER_SECS,
             )),
             delivery_client,
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::new(inbox_per_minute)),
         }
     }
 }

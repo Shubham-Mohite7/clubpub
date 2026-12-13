@@ -17,9 +17,12 @@
 //! 8. insert `received_activity` + `inbox_queue` in one transaction → `202`.
 //!
 //! The club inbox applies the §5.2 status table first (suspended `403`,
-//! deleted `410`, unknown/pending/rejected `404`).
+//! deleted `410`, unknown/pending/rejected `404`). Every inbox POST first
+//! runs the §5.12 rate limits (per-IP token bucket, failed-signature ban,
+//! per-signing-domain bucket → `429`).
 //!
-//! Spec: §5.2 URL scheme, §5.5.4 Receive pipeline, §5.12 (200 KiB limit), §5.8 AC-09/AC-14
+//! Spec: §5.2 URL scheme, §5.5.4 Receive pipeline, §5.12 (200 KiB limit, rate
+//! limiting), §5.8 AC-09/AC-14
 
 use crate::db::blocks::domain_blocked;
 use crate::db::queue::store_received;
@@ -49,49 +52,75 @@ pub const MAX_INBOX_BODY: usize = 200 * 1024;
 /// Spec: §5.5.4 step 4
 const REFETCH_MIN_AGE_SECS: i64 = 5 * 60;
 
-/// `POST /v/{slug}/inbox` – inbox of a club [Spec 5.2]. The §5.2 status table
-/// applies before anything else.
+/// `POST /v/{slug}/inbox` – inbox of a club [Spec 5.2]. The §5.12 rate
+/// limits apply first, then the §5.2 status table.
 ///
-/// Spec: §5.2 URL scheme, §5.5.4 Receive pipeline
+/// Spec: §5.2 URL scheme, §5.5.4 Receive pipeline, §5.12
 pub async fn actor_inbox(
     Path(slug): Path<String>,
     data: FedData,
     req: Request<Body>,
 ) -> Result<Response> {
+    let client_ip = inbox_client_ip(&data, &req);
+    if let Some(response) = data.rate_limiter.check_inbox(client_ip, req.headers()) {
+        return Ok(response);
+    }
     // POST is an AS2 request: `accept: None` selects the AS2 branch of the
     // status table (suspended → 403 JSON, deleted → 410 Tombstone).
     match club_access(&data, &slug, None, false).await? {
-        ClubAccess::Active(actor) => receive_pipeline(&data, req, Some(actor.id)).await,
+        ClubAccess::Active(actor) => receive_pipeline(&data, req, Some(actor.id), client_ip).await,
         ClubAccess::Denied(response) => Ok(response),
     }
 }
 
 /// `POST /inbox` – shared inbox [Spec 7.1.3] (`target_actor_id` NULL).
 ///
-/// Spec: §5.2 URL scheme, §5.5.4 Receive pipeline
+/// Spec: §5.2 URL scheme, §5.5.4 Receive pipeline, §5.12
 pub async fn shared_inbox(data: FedData, req: Request<Body>) -> Result<Response> {
-    receive_pipeline(&data, req, None).await
+    let client_ip = inbox_client_ip(&data, &req);
+    if let Some(response) = data.rate_limiter.check_inbox(client_ip, req.headers()) {
+        return Ok(response);
+    }
+    receive_pipeline(&data, req, None, client_ip).await
 }
 
 /// `POST /relay/inbox` – inbox of the relay actor [Conv: Mobilizon].
 ///
-/// Spec: §5.2 URL scheme, §5.5 Follow to relay
+/// Spec: §5.2 URL scheme, §5.5 Follow to relay, §5.12
 pub async fn relay_inbox(data: FedData, req: Request<Body>) -> Result<Response> {
+    let client_ip = inbox_client_ip(&data, &req);
+    if let Some(response) = data.rate_limiter.check_inbox(client_ip, req.headers()) {
+        return Ok(response);
+    }
     let relay = crate::db::actors::find_active_actor_by_slug(&data.db, "relay")
         .await?
         .ok_or(Error::NotFound)?;
-    receive_pipeline(&data, req, Some(relay.id)).await
+    receive_pipeline(&data, req, Some(relay.id), client_ip).await
+}
+
+/// Client IP of an inbox request: peer address, or the last untrusted
+/// `X-Forwarded-For` entry when the peer is a trusted proxy (§5.12).
+///
+/// Spec: §5.12, §5.7.2 (`[limits] trusted_proxies`)
+fn inbox_client_ip(data: &FedData, req: &Request<Body>) -> std::net::IpAddr {
+    crate::ratelimit::client_ip(
+        req.headers(),
+        req.extensions(),
+        &data.config.limits.trusted_proxies,
+    )
 }
 
 /// Runs the receive pipeline (§5.5.4 steps 1–8) for one inbox request.
 /// `target_actor_id` is the club (club inbox), the relay (relay inbox) or
-/// `None` (shared inbox).
+/// `None` (shared inbox); `client_ip` is the rate-limit identity of the
+/// request (§5.12).
 ///
-/// Spec: §5.5.4 Receive pipeline
+/// Spec: §5.5.4 Receive pipeline, §5.12
 async fn receive_pipeline(
     data: &FedData,
     req: Request<Body>,
     target_actor_id: Option<i64>,
+    client_ip: std::net::IpAddr,
 ) -> Result<Response> {
     let (parts, body) = req.into_parts();
     let headers = parts.headers.clone();
@@ -178,12 +207,21 @@ async fn receive_pipeline(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| Error::Internal(anyhow::anyhow!("clock error: {err}")))?
         .as_secs();
-    let params = precheck_signature(&headers, &body, &actor_host, now_unix)
-        .map_err(|err| signature_error_response(&err))?;
+    let params = match precheck_signature(&headers, &body, &actor_host, now_unix) {
+        Ok(params) => params,
+        Err(err) => {
+            // §5.12: a failed signature check counts against the client IP.
+            data.rate_limiter.record_failed_signature(client_ip);
+            return Err(signature_error_response(&err));
+        }
+    };
 
     // Steps 4–6: fetch the actor (library, cached in remote_actor) and
     // verify the signature, with one forced refetch on mismatch.
-    let remote = fetch_and_verify(data, &headers, &method, &uri, &params, &actor_url).await?;
+    let remote = fetch_and_verify(
+        data, &headers, &method, &uri, &params, &actor_url, client_ip,
+    )
+    .await?;
     touch_remote_actor(&data.db, &remote.row.id).await?;
 
     // Steps 7–8: duplicates → 202; otherwise store in one transaction → 202.
@@ -205,7 +243,11 @@ async fn fetch_and_verify(
     uri: &axum::http::Uri,
     params: &crate::federation::signatures::SignatureParams,
     actor_url: &Url,
+    client_ip: std::net::IpAddr,
 ) -> Result<RemoteActor> {
+    // §5.12: a failed signature check (step 4 → 401) counts against the
+    // client IP.
+    let sig_failed = |data: &FedData| data.rate_limiter.record_failed_signature(client_ip);
     let object_id = ObjectId::<RemoteActor>::from(actor_url.clone());
     let remote = match object_id.dereference(data).await {
         Ok(remote) => remote,
@@ -221,6 +263,7 @@ async fn fetch_and_verify(
     let stale =
         fetched_at.is_none_or(|f| (chrono::Utc::now() - f).num_seconds() > REFETCH_MIN_AGE_SECS);
     if !stale {
+        sig_failed(data);
         return Err(Error::Unauthorized);
     }
     match object_id.dereference_forced(data).await {
@@ -228,6 +271,7 @@ async fn fetch_and_verify(
             if verify_signature(headers, method, uri, params, refetched.public_key_pem()).is_ok() {
                 Ok(refetched)
             } else {
+                sig_failed(data);
                 Err(Error::Unauthorized)
             }
         }

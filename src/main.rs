@@ -32,9 +32,15 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind to {listen}"))?;
     tracing::info!(%listen, "ClubPub started");
-    axum::serve(listener, app.router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // §5.12: ConnectInfo gives the handlers the peer address for the rate
+    // limits (X-Forwarded-For is honoured only from trusted proxies).
+    axum::serve(
+        listener,
+        app.router
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     inbox_worker.abort();
     delivery_worker.abort();

@@ -14,6 +14,7 @@ pub mod domain;
 pub mod error;
 pub mod federation;
 pub mod feeds;
+pub mod ratelimit;
 pub mod state;
 pub mod web;
 

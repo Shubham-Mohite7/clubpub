@@ -151,7 +151,7 @@ mod tests {
     async fn insert_event(pool: &SqlitePool, club: i64, ev: Ev<'_>) {
         sqlx::query(
             "INSERT INTO event (uuid, actor_id, name, start_time, end_time, status, all_day, category, timezone, deleted)
-             VALUES (?, ?, 'Termin', ?, ?, ?, ?, ?, 'Europe/Berlin', ?)",
+             VALUES (?, ?, 'Event', ?, ?, ?, ?, ?, 'Europe/Berlin', ?)",
         )
         .bind(ev.uuid)
         .bind(club)

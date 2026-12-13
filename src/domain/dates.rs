@@ -1,15 +1,16 @@
-//! German date/place lines for events (spec §5.4.3), formatted in the event's
-//! `timezone` (IANA via chrono-tz), weekday abbreviations Mo–So, plus the status
-//! prefixes `❌ Abgesagt` and `⏳ Verschoben (bisher: …)` and the club fallback
-//! for the address (§5.9.2, §5.11.6: per group — if the event has any address
-//! field, the whole address is the event's; `location_name` never falls
-//! back; same for coordinates).
+//! Date/place lines for events (spec §5.4.3) in the instance locale
+//! (§5.14: the patterns and prefixes come from `crate::locale`, selected by
+//! `[instance] language`), formatted in the event's `timezone` (IANA via
+//! chrono-tz), plus the club fallback for the address (§5.9.2, §5.11.6: per
+//! group — if the event has any address field, the whole address is the
+//! event's; `location_name` never falls back; same for coordinates).
 //!
-//! Spec: §5.4.3 (date/place line, postponing), §5.9.2, §5.11.6
+//! Spec: §5.4.3 (date/place line, postponing), §5.9.2, §5.11.6, §5.14
 
 use crate::db::models::{Actor, Event};
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::text::escape_html;
+use crate::locale::Locale;
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 
@@ -30,60 +31,48 @@ pub fn parse_utc(value: &str) -> DomainResult<DateTime<Utc>> {
         .map_err(|_| DomainError::validation("start_local", "invalid_format"))
 }
 
-/// Weekday abbreviation Mo–So.
+/// Weekday abbreviation in the locale (de `Mo`–`So`, en `Mon`–`Sun`).
 ///
-/// Spec: §5.4.3
-pub fn weekday_abbr(local: &DateTime<Tz>) -> &'static str {
-    match local.weekday().num_days_from_monday() {
-        0 => "Mo",
-        1 => "Di",
-        2 => "Mi",
-        3 => "Do",
-        4 => "Fr",
-        5 => "Sa",
-        _ => "So",
-    }
+/// Spec: §5.4.3, §5.14
+pub fn weekday_abbr(local: &DateTime<Tz>, locale: Locale) -> &'static str {
+    locale.weekday_abbr(local.weekday().num_days_from_monday())
 }
 
-/// Formats a local date without year as `Sa, 12.06.` (first date of a range,
-/// §5.4.3 `Sa, 12.06. – So, 13.06.2027`).
-fn fmt_date_short(local: &DateTime<Tz>) -> String {
-    format!(
-        "{}, {:02}.{:02}.",
-        weekday_abbr(local),
+/// Formats a local date in the locale (de `Sa, 12.06.2027`, en
+/// `Sat, 12 Jun 2027`).
+fn fmt_date(local: &DateTime<Tz>, locale: Locale) -> String {
+    locale.fmt_date(
+        local.weekday().num_days_from_monday(),
         local.day(),
-        local.month()
+        local.month(),
+        local.year(),
     )
 }
 
-/// Formats a local date as `Sa, 12.06.2027`.
-fn fmt_date(local: &DateTime<Tz>) -> String {
-    format!(
-        "{}, {:02}.{:02}.{}",
-        weekday_abbr(local),
+/// Formats a local date without year in the locale, first date of a range
+/// (de `Sa, 12.06.`, en `Sat, 12 Jun`).
+fn fmt_date_short(local: &DateTime<Tz>, locale: Locale) -> String {
+    locale.fmt_date_short(
+        local.weekday().num_days_from_monday(),
         local.day(),
         local.month(),
-        local.year()
     )
 }
 
 /// Formats a local time as `14:00`.
-fn fmt_time(local: &DateTime<Tz>) -> String {
-    format!("{:02}:{:02}", local.hour(), local.minute())
+fn fmt_time(local: &DateTime<Tz>, locale: Locale) -> String {
+    locale.fmt_time(local.hour(), local.minute())
 }
 
-/// The `📅` date line of §5.4.3 for the four cases, in the event's timezone:
+/// The `📅` date line of §5.4.3 for the four cases, in the event's timezone
+/// and the instance locale (§5.14: the per-locale patterns of the spec
+/// table live in `crate::locale`):
+/// same day with end / no end / all day / several days.
 ///
-/// | Case | line |
-/// |---|---|
-/// | same day, with end | `Sa, 12.06.2027, 14:00–18:00 Uhr` |
-/// | no end time | `Sa, 12.06.2027, 14:00 Uhr` |
-/// | all day (one day) | `Sa, 12.06.2027 (ganztägig)` |
-/// | several days | `Sa, 12.06. – So, 13.06.2027` |
-///
-/// Spec: §5.4.3 (date/place line)
-pub fn date_line(event: &Event, tz: &Tz) -> DomainResult<String> {
+/// Spec: §5.4.3 (date/place line), §5.14
+pub fn date_line(event: &Event, tz: &Tz, locale: Locale) -> DomainResult<String> {
     let start = parse_utc(&event.start_time)?.with_timezone(tz);
+    let suffix = locale.time_suffix();
     if event.all_day {
         // All-day: start = local midnight of the first day, end = local
         // midnight after the last day (exclusive, §5.3).
@@ -96,59 +85,68 @@ pub fn date_line(event: &Event, tz: &Tz) -> DomainResult<String> {
             None => start_date,
         };
         return Ok(if end_date == start_date {
-            format!("{} (ganztägig)", fmt_date(&start))
+            format!("{} ({})", fmt_date(&start, locale), locale.all_day_label())
         } else {
             let end_local = end_date
                 .and_hms_opt(0, 0, 0)
                 .and_then(|n| tz.from_local_datetime(&n).single())
                 .unwrap_or_else(|| start.with_timezone(tz));
             format!(
-                "{} – {} (ganztägig)",
-                fmt_date_short(&start),
-                fmt_date(&end_local)
+                "{} – {} ({})",
+                fmt_date_short(&start, locale),
+                fmt_date(&end_local, locale),
+                locale.all_day_label()
             )
         });
     }
     match &event.end_time {
-        None => Ok(format!("{}, {} Uhr", fmt_date(&start), fmt_time(&start))),
+        None => Ok(format!(
+            "{}, {}{suffix}",
+            fmt_date(&start, locale),
+            fmt_time(&start, locale)
+        )),
         Some(end) => {
             let end_local = parse_utc(end)?.with_timezone(tz);
             if end_local.date_naive() == start.date_naive() {
                 Ok(format!(
-                    "{}, {}–{} Uhr",
-                    fmt_date(&start),
-                    fmt_time(&start),
-                    fmt_time(&end_local)
+                    "{}, {}–{}{suffix}",
+                    fmt_date(&start, locale),
+                    fmt_time(&start, locale),
+                    fmt_time(&end_local, locale)
                 ))
             } else {
                 Ok(format!(
                     "{} – {}",
-                    fmt_date_short(&start),
-                    fmt_date(&end_local)
+                    fmt_date_short(&start, locale),
+                    fmt_date(&end_local, locale)
                 ))
             }
         }
     }
 }
 
-/// The status prefix line for cancelled/postponed events, if any:
-/// `❌ Abgesagt` or `⏳ Verschoben (bisher: Sa, 12.06.2027, 14:00 Uhr)`
-/// (the latter only with `previous_start_time`).
+/// The status prefix line for cancelled/postponed events in the instance
+/// locale, if any (the postponed one with the previous start only when
+/// `previous_start_time` is set); the texts are the §5.4.3 prefixes of
+/// `crate::locale`.
 ///
-/// Spec: §5.4.3 (status prefixes, postponing FEP-8a8e)
-pub fn status_prefix(event: &Event, tz: &Tz) -> DomainResult<Option<String>> {
+/// Spec: §5.4.3 (status prefixes, postponing FEP-8a8e), §5.14
+pub fn status_prefix(event: &Event, tz: &Tz, locale: Locale) -> DomainResult<Option<String>> {
     match event.status.as_str() {
-        "cancelled" => Ok(Some("❌ Abgesagt".to_owned())),
+        "cancelled" => Ok(Some(locale.cancelled_prefix().to_owned())),
         "postponed" => match &event.previous_start_time {
             Some(prev) => {
                 let prev_local = parse_utc(prev)?.with_timezone(tz);
                 Ok(Some(format!(
-                    "⏳ Verschoben (bisher: {}, {} Uhr)",
-                    fmt_date(&prev_local),
-                    fmt_time(&prev_local)
+                    "{} ({}{}, {}{})",
+                    locale.postponed_prefix(),
+                    locale.postponed_was(),
+                    fmt_date(&prev_local, locale),
+                    fmt_time(&prev_local, locale),
+                    locale.time_suffix()
                 )))
             }
-            None => Ok(Some("⏳ Verschoben".to_owned())),
+            None => Ok(Some(locale.postponed_prefix().to_owned())),
         },
         _ => Ok(None),
     }
@@ -235,13 +233,13 @@ pub fn place_line(event: &Event, club: &Actor) -> String {
 /// `📅` date line and the `📍` place line as one `<p>` block, escaped.
 ///
 /// Spec: §5.4.3 (summary contains date and place; Mastodon shows only title,
-/// summary and link – AC-02)
-pub fn summary_html(event: &Event, club: &Actor, tz: &Tz) -> DomainResult<String> {
+/// summary and link – AC-02), §5.14
+pub fn summary_html(event: &Event, club: &Actor, tz: &Tz, locale: Locale) -> DomainResult<String> {
     let mut lines: Vec<String> = Vec::new();
-    if let Some(prefix) = status_prefix(event, tz)? {
+    if let Some(prefix) = status_prefix(event, tz, locale)? {
         lines.push(prefix);
     }
-    lines.push(format!("📅 {}", date_line(event, tz)?));
+    lines.push(format!("📅 {}", date_line(event, tz, locale)?));
     let place = place_line(event, club);
     if !place.is_empty() {
         lines.push(format!("📍 {place}"));
@@ -254,8 +252,8 @@ pub fn summary_html(event: &Event, club: &Actor, tz: &Tz) -> DomainResult<String
 /// (§5.11.4).
 ///
 /// Spec: §5.4.3 (content repeats the date/place line as first paragraph)
-pub fn content_html(event: &Event, club: &Actor, tz: &Tz) -> DomainResult<String> {
-    let summary = summary_html(event, club, tz)?;
+pub fn content_html(event: &Event, club: &Actor, tz: &Tz, locale: Locale) -> DomainResult<String> {
+    let summary = summary_html(event, club, tz, locale)?;
     let description = crate::domain::text::plain_text_to_html(&event.content);
     if description.is_empty() {
         Ok(summary)
@@ -349,7 +347,7 @@ mod tests {
         // 2027-06-12 14:00–18:00 Europe/Berlin = 12:00–16:00 UTC.
         let e = event("2027-06-12T12:00:00Z", Some("2027-06-12T16:00:00Z"), false);
         assert_eq!(
-            date_line(&e, &tz()).unwrap(),
+            date_line(&e, &tz(), Locale::De).unwrap(),
             "Sa, 12.06.2027, 14:00–18:00 Uhr"
         );
     }
@@ -357,7 +355,10 @@ mod tests {
     #[test]
     fn date_line_no_end() {
         let e = event("2027-06-12T12:00:00Z", None, false);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "Sa, 12.06.2027, 14:00 Uhr");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "Sa, 12.06.2027, 14:00 Uhr"
+        );
     }
 
     #[test]
@@ -365,17 +366,23 @@ mod tests {
         // All-day 12.06.2027: local midnight = 2027-06-11T22:00:00Z, exclusive
         // end = 2027-06-13T22:00:00Z.
         let e = event("2027-06-11T22:00:00Z", Some("2027-06-12T22:00:00Z"), true);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "Sa, 12.06.2027 (ganztägig)");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "Sa, 12.06.2027 (ganztägig)"
+        );
     }
 
     #[test]
     fn date_line_several_days() {
         let e = event("2027-06-12T12:00:00Z", Some("2027-06-13T16:00:00Z"), false);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "Sa, 12.06. – So, 13.06.2027");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "Sa, 12.06. – So, 13.06.2027"
+        );
         // All-day over three days.
         let e = event("2027-06-11T22:00:00Z", Some("2027-06-14T22:00:00Z"), true);
         assert_eq!(
-            date_line(&e, &tz()).unwrap(),
+            date_line(&e, &tz(), Locale::De).unwrap(),
             "Sa, 12.06. – Mo, 14.06.2027 (ganztägig)"
         );
     }
@@ -385,9 +392,15 @@ mod tests {
         // 2027-03-28: 02:00 → 03:00 in Europe/Berlin. 00:30 UTC = 01:30 CET,
         // 01:30 UTC = 03:30 CEST.
         let e = event("2027-03-28T00:30:00Z", None, false);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "So, 28.03.2027, 01:30 Uhr");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "So, 28.03.2027, 01:30 Uhr"
+        );
         let e = event("2027-03-28T01:30:00Z", None, false);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "So, 28.03.2027, 03:30 Uhr");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "So, 28.03.2027, 03:30 Uhr"
+        );
     }
 
     #[test]
@@ -395,9 +408,15 @@ mod tests {
         // 2027-10-31: clocks back 03:00 → 02:00. 00:30 UTC = 02:30 CEST,
         // 01:30 UTC = 02:30 CET – UTC is unambiguous, display works.
         let e = event("2027-10-31T00:30:00Z", None, false);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "So, 31.10.2027, 02:30 Uhr");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "So, 31.10.2027, 02:30 Uhr"
+        );
         let e = event("2027-10-31T01:30:00Z", None, false);
-        assert_eq!(date_line(&e, &tz()).unwrap(), "So, 31.10.2027, 02:30 Uhr");
+        assert_eq!(
+            date_line(&e, &tz(), Locale::De).unwrap(),
+            "So, 31.10.2027, 02:30 Uhr"
+        );
     }
 
     #[test]
@@ -428,20 +447,20 @@ mod tests {
     #[test]
     fn status_prefixes() {
         let mut e = event("2027-06-12T12:00:00Z", None, false);
-        assert_eq!(status_prefix(&e, &tz()).unwrap(), None);
+        assert_eq!(status_prefix(&e, &tz(), Locale::De).unwrap(), None);
         e.status = "cancelled".to_owned();
         assert_eq!(
-            status_prefix(&e, &tz()).unwrap().as_deref(),
+            status_prefix(&e, &tz(), Locale::De).unwrap().as_deref(),
             Some("❌ Abgesagt")
         );
         e.status = "postponed".to_owned();
         assert_eq!(
-            status_prefix(&e, &tz()).unwrap().as_deref(),
+            status_prefix(&e, &tz(), Locale::De).unwrap().as_deref(),
             Some("⏳ Verschoben")
         );
         e.previous_start_time = Some("2027-06-12T12:00:00Z".to_owned());
         assert_eq!(
-            status_prefix(&e, &tz()).unwrap().as_deref(),
+            status_prefix(&e, &tz(), Locale::De).unwrap().as_deref(),
             Some("⏳ Verschoben (bisher: Sa, 12.06.2027, 14:00 Uhr)")
         );
     }
@@ -450,7 +469,7 @@ mod tests {
     fn summary_html_matches_spec_example() {
         let e = event("2027-06-12T12:00:00Z", Some("2027-06-12T16:00:00Z"), false);
         assert_eq!(
-            summary_html(&e, &club(), &tz()).unwrap(),
+            summary_html(&e, &club(), &tz(), Locale::De).unwrap(),
             "<p>📅 Sa, 12.06.2027, 14:00–18:00 Uhr<br>📍 Turnhalle Musterdorf, Hauptstr. 1, 66123 Musterdorf</p>"
         );
     }
@@ -459,7 +478,7 @@ mod tests {
     fn content_html_prefixes_summary() {
         let mut e = event("2027-06-12T12:00:00Z", None, false);
         e.content = "Kaffee, Kuchen, Kinderturnen.".to_owned();
-        let html = content_html(&e, &club(), &tz()).unwrap();
+        let html = content_html(&e, &club(), &tz(), Locale::De).unwrap();
         assert!(
             html.starts_with("<p>📅 Sa, 12.06.2027, 14:00 Uhr<br>📍"),
             "{html}"
@@ -474,5 +493,68 @@ mod tests {
     fn invalid_timezone_is_rejected() {
         assert!(parse_timezone("Mars/Olympus").is_err());
         assert!(parse_timezone("Europe/Berlin").is_ok());
+    }
+
+    /// Spec: §5.14, §5.4.3 – the same four cases in the `en` locale
+    /// (`Sat, 12 Jun 2027, 14:00–18:00`, …, `Sat, 12 Jun 2027 (all day)`,
+    /// `Sat, 12 Jun – Sun, 13 Jun 2027`) and the `en` status prefixes
+    /// (`❌ Cancelled`, `⏳ Postponed (was: Sat, 12 Jun 2027, 14:00)`).
+    #[test]
+    fn date_line_and_prefixes_in_english() {
+        let en = Locale::En;
+        // 2027-06-12 14:00–18:00 Europe/Berlin = 12:00–16:00 UTC.
+        let e = event("2027-06-12T12:00:00Z", Some("2027-06-12T16:00:00Z"), false);
+        assert_eq!(
+            date_line(&e, &tz(), en).unwrap(),
+            "Sat, 12 Jun 2027, 14:00–18:00"
+        );
+        let e = event("2027-06-12T12:00:00Z", None, false);
+        assert_eq!(date_line(&e, &tz(), en).unwrap(), "Sat, 12 Jun 2027, 14:00");
+        let e = event("2027-06-11T22:00:00Z", Some("2027-06-12T22:00:00Z"), true);
+        assert_eq!(
+            date_line(&e, &tz(), en).unwrap(),
+            "Sat, 12 Jun 2027 (all day)"
+        );
+        let e = event("2027-06-12T12:00:00Z", Some("2027-06-13T16:00:00Z"), false);
+        assert_eq!(
+            date_line(&e, &tz(), en).unwrap(),
+            "Sat, 12 Jun – Sun, 13 Jun 2027"
+        );
+        // All-day over three days.
+        let e = event("2027-06-11T22:00:00Z", Some("2027-06-14T22:00:00Z"), true);
+        assert_eq!(
+            date_line(&e, &tz(), en).unwrap(),
+            "Sat, 12 Jun – Mon, 14 Jun 2027 (all day)"
+        );
+
+        let mut e = event("2027-06-12T12:00:00Z", None, false);
+        e.status = "cancelled".to_owned();
+        assert_eq!(
+            status_prefix(&e, &tz(), en).unwrap().as_deref(),
+            Some("❌ Cancelled")
+        );
+        e.status = "postponed".to_owned();
+        e.previous_start_time = Some("2027-06-12T12:00:00Z".to_owned());
+        assert_eq!(
+            status_prefix(&e, &tz(), en).unwrap().as_deref(),
+            Some("⏳ Postponed (was: Sat, 12 Jun 2027, 14:00)")
+        );
+
+        // Summary in English.
+        let e = event("2027-06-12T12:00:00Z", Some("2027-06-12T16:00:00Z"), false);
+        assert_eq!(
+            summary_html(&e, &club(), &tz(), en).unwrap(),
+            "<p>📅 Sat, 12 Jun 2027, 14:00–18:00<br>📍 Turnhalle Musterdorf, Hauptstr. 1, 66123 Musterdorf</p>"
+        );
+    }
+
+    /// Spec: §5.9.5 – RSS title date and §5.11.1 declaration per locale.
+    #[test]
+    fn rss_title_date_and_declaration_per_locale() {
+        // 2027-06-12 in Europe/Berlin.
+        assert_eq!(Locale::De.rss_title_date(12, 6, 2027), "12.06.2027");
+        assert_eq!(Locale::En.rss_title_date(12, 6, 2027), "12 Jun 2027");
+        assert!(Locale::De.declaration().contains("Verein"));
+        assert!(Locale::En.declaration().contains("club"));
     }
 }

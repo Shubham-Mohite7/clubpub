@@ -127,7 +127,11 @@ fn render_ical(
     let mut lines: Vec<String> = vec![
         "BEGIN:VCALENDAR".to_owned(),
         "VERSION:2.0".to_owned(),
-        format!("PRODID:-//ClubPub//{}//DE", config.domain),
+        format!(
+            "PRODID:-//ClubPub//{}//{}",
+            config.domain,
+            config.locale().tag().to_uppercase()
+        ),
         "CALSCALE:GREGORIAN".to_owned(),
         "METHOD:PUBLISH".to_owned(),
         format!("X-WR-CALNAME:{}", escape_text(&cal_name)),
@@ -191,7 +195,7 @@ fn render_ical(
         if let (Some(lat), Some(lon)) = (event.lat, event.lon) {
             lines.push(format!("GEO:{lat};{lon}"));
         }
-        lines.push(format!("CATEGORIES:{}", category.label()));
+        lines.push(format!("CATEGORIES:{}", category.label(config.locale())));
         lines.push(format!("STATUS:{}", ical_status(&event.status)));
         lines.push(dtstart);
         if let Some(dtend) = dtend {
@@ -254,7 +258,7 @@ async fn ical_feed(
     ))
 }
 
-/// `GET /termine.ics` – global iCal feed (RFC 5545).
+/// `GET /events.ics` – global iCal feed (RFC 5545).
 ///
 /// Spec: §5.9.4, §5.2, §5.8 AC-08
 pub async fn events_ical(headers: HeaderMap, uri: Uri, data: &FedData) -> Result<Response> {

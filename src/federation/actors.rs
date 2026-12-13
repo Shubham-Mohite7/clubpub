@@ -569,7 +569,11 @@ mod tests {
             data_dir: "/tmp".into(),
             admin_email: "admin@vereine.example".to_owned(),
             debug: false,
-            instance: InstanceConfig::default(),
+            // §5.14: the test sets its instance values explicitly.
+            instance: InstanceConfig {
+                name: "Test Instance".to_owned(),
+                ..Default::default()
+            },
             web: WebConfig::default(),
             smtp: None,
             limits: Default::default(),
@@ -582,7 +586,7 @@ mod tests {
             kind: "relay".to_owned(),
             slug: "relay".to_owned(),
             ap_id: "https://vereine.example/relay".to_owned(),
-            name: "Vereine im Saarland".to_owned(),
+            name: "Test Instance".to_owned(),
             summary: String::new(),
             category: None,
             legal_form: None,
@@ -618,7 +622,7 @@ mod tests {
         assert_eq!(json["id"], "https://vereine.example/relay");
         assert_eq!(json["url"], "https://vereine.example/");
         assert_eq!(json["preferredUsername"], "relay");
-        assert_eq!(json["name"], "Vereine im Saarland");
+        assert_eq!(json["name"], "Test Instance");
         assert_eq!(json["manuallyApprovesFollowers"], false);
         assert_eq!(json["inbox"], "https://vereine.example/relay/inbox");
         assert_eq!(json["outbox"], "https://vereine.example/relay/outbox");

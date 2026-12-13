@@ -67,25 +67,12 @@ impl Category {
         }
     }
 
-    /// German label for the UI and feeds.
+    /// Label in the given locale for the UI and feeds (§5.14: the label
+    /// tables live in `crate::locale`).
     ///
-    /// Spec: §5.9.6
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::Sports => "Sport",
-            Category::Music => "Musik",
-            Category::Culture => "Kultur & Theater",
-            Category::FireRescue => "Feuerwehr & Rettung",
-            Category::Social => "Soziales & Gesundheit",
-            Category::Nature => "Natur & Umwelt",
-            Category::Heritage => "Heimat & Brauchtum",
-            Category::Church => "Kirche & Religion",
-            Category::YouthFamily => "Jugend & Familie",
-            Category::Education => "Bildung & Wissenschaft",
-            Category::Hobby => "Hobby & Freizeit",
-            Category::Politics => "Politik & Bürgerinitiativen",
-            Category::Other => "Sonstiges",
-        }
+    /// Spec: §5.9.6, §5.14
+    pub fn label(self, locale: crate::locale::Locale) -> &'static str {
+        locale.category_label(self)
     }
 
     /// Mobilizon category id (upper case) [Conv: Mobilizon `categories.ex`].
@@ -147,35 +134,76 @@ impl Category {
 mod tests {
     use super::*;
 
+    /// Spec: §5.9.6, §5.14 – the table has a slug, a `de` and an `en`
+    /// label and a Mobilizon id per row.
     #[test]
     fn table_matches_spec_5_9_6() {
+        use crate::locale::Locale;
         let rows = [
-            ("sports", "Sport", "SPORTS"),
-            ("music", "Musik", "MUSIC"),
-            ("culture", "Kultur & Theater", "PERFORMING_VISUAL_ARTS"),
-            ("fire_rescue", "Feuerwehr & Rettung", "COMMUNITY"),
-            ("social", "Soziales & Gesundheit", "CAUSES"),
-            ("nature", "Natur & Umwelt", "OUTDOORS_ADVENTURE"),
-            ("heritage", "Heimat & Brauchtum", "LANGUAGE_CULTURE"),
+            ("sports", "Sport", "Sports", "SPORTS"),
+            ("music", "Musik", "Music", "MUSIC"),
+            (
+                "culture",
+                "Kultur & Theater",
+                "Culture & theatre",
+                "PERFORMING_VISUAL_ARTS",
+            ),
+            (
+                "fire_rescue",
+                "Feuerwehr & Rettung",
+                "Fire & rescue",
+                "COMMUNITY",
+            ),
+            (
+                "social",
+                "Soziales & Gesundheit",
+                "Social & health",
+                "CAUSES",
+            ),
+            (
+                "nature",
+                "Natur & Umwelt",
+                "Nature & environment",
+                "OUTDOORS_ADVENTURE",
+            ),
+            (
+                "heritage",
+                "Heimat & Brauchtum",
+                "Heritage & traditions",
+                "LANGUAGE_CULTURE",
+            ),
             (
                 "church",
                 "Kirche & Religion",
+                "Church & faith",
                 "SPIRITUALITY_RELIGION_BELIEFS",
             ),
-            ("youth_family", "Jugend & Familie", "FAMILY_EDUCATION"),
-            ("education", "Bildung & Wissenschaft", "LEARNING"),
-            ("hobby", "Hobby & Freizeit", "GAMES"),
+            (
+                "youth_family",
+                "Jugend & Familie",
+                "Youth & family",
+                "FAMILY_EDUCATION",
+            ),
+            (
+                "education",
+                "Bildung & Wissenschaft",
+                "Education & science",
+                "LEARNING",
+            ),
+            ("hobby", "Hobby & Freizeit", "Hobbies & leisure", "GAMES"),
             (
                 "politics",
                 "Politik & Bürgerinitiativen",
+                "Politics & civic action",
                 "MOVEMENTS_POLITICS",
             ),
-            ("other", "Sonstiges", "MEETING"),
+            ("other", "Sonstiges", "Other", "MEETING"),
         ];
         assert_eq!(Category::ALL.len(), rows.len());
-        for (cat, (slug, label, mz)) in Category::ALL.iter().zip(rows) {
+        for (cat, (slug, de, en, mz)) in Category::ALL.iter().zip(rows) {
             assert_eq!(cat.slug(), slug);
-            assert_eq!(cat.label(), label);
+            assert_eq!(cat.label(Locale::De), de);
+            assert_eq!(cat.label(Locale::En), en);
             assert_eq!(cat.mobilizon_id(), mz);
             assert_eq!(Category::from_slug(slug), Some(*cat));
         }

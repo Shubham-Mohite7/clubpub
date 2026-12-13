@@ -231,9 +231,9 @@ pub fn event_object(event: &Event, club: &Actor, config: &Config) -> Result<Even
         }
     };
 
-    let summary = summary_html(event, club, &tz)
+    let summary = summary_html(event, club, &tz, config.locale())
         .map_err(|err| Error::Internal(anyhow::anyhow!("event {} summary: {err}", event.uuid)))?;
-    let content = content_html(event, club, &tz)
+    let content = content_html(event, club, &tz, config.locale())
         .map_err(|err| Error::Internal(anyhow::anyhow!("event {} content: {err}", event.uuid)))?;
 
     // Status mapping of the §5.4.3 table.

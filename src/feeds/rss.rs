@@ -63,16 +63,19 @@ fn rfc822_now() -> String {
     Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
-/// The event item title: `12.06.2027 – Sommerfest`, the date in the event's
-/// timezone (§5.9.5).
+/// The event item title: the date in the event's timezone and instance
+/// locale, then ` – ` and the name (§5.9.5: de `12.06.2027 – Sommerfest`,
+/// en `12 Jun 2027 – Summer fair`).
 ///
-/// Spec: §5.9.5
-fn event_title(event: &crate::db::models::Event) -> Result<String> {
+/// Spec: §5.9.5, §5.14
+fn event_title(event: &crate::db::models::Event, locale: crate::locale::Locale) -> Result<String> {
+    use chrono::Datelike;
     let tz = parse_timezone(&event.timezone)
         .map_err(|err| Error::Internal(anyhow::anyhow!("event timezone: {err}")))?;
     let start = parse_utc(&event.start_time)
-        .map_err(|err| Error::Internal(anyhow::anyhow!("event start: {err}")))?;
-    let date = start.with_timezone(&tz).format("%d.%m.%Y").to_string();
+        .map_err(|err| Error::Internal(anyhow::anyhow!("event start: {err}")))?
+        .with_timezone(&tz);
+    let date = locale.rss_title_date(start.day(), start.month(), start.year());
     Ok(format!("{date} – {}", event.name))
 }
 
@@ -106,6 +109,7 @@ fn render_rss(
     channel_link: &str,
     channel_desc: &str,
     self_url: &str,
+    language: &str,
     items: &[RssItem],
 ) -> Result<String> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n");
@@ -115,7 +119,7 @@ fn render_rss(
         "<description>{}</description>\n",
         escape_xml(channel_desc)
     ));
-    out.push_str("<language>de</language>\n");
+    out.push_str(&format!("<language>{language}</language>\n"));
     out.push_str(&format!(
         "<lastBuildDate>{}</lastBuildDate>\n",
         rfc822_now()
@@ -209,12 +213,12 @@ async fn rss_feed(
             event.category.as_deref().or(event_club.category.as_deref()),
         );
         items.push(RssItem {
-            title: event_title(event)?,
+            title: event_title(event, data.config.locale())?,
             link: data.config.web_event_url(&event.uuid),
             guid: format!("{}/e/{}", data.config.base_url(), event.uuid),
             published: event.published.clone(),
             description: event.content.clone(),
-            category_label: category.label().to_owned(),
+            category_label: category.label(data.config.locale()).to_owned(),
         });
     }
     for note in &notes {
@@ -228,7 +232,7 @@ async fn rss_feed(
             guid: format!("{}/n/{}", data.config.base_url(), note.uuid),
             published: note.published.clone(),
             description: note.content.clone(),
-            category_label: category.label().to_owned(),
+            category_label: category.label(data.config.locale()).to_owned(),
         });
     }
     items.sort_by(|a, b| b.published.cmp(&a.published)); // RFC 3339 sorts chronologically
@@ -255,6 +259,7 @@ async fn rss_feed(
         &channel_link,
         &channel_desc,
         &self_url,
+        data.config.locale().tag(),
         &items,
     )?;
     let if_none_match = headers
@@ -270,7 +275,7 @@ async fn rss_feed(
     ))
 }
 
-/// `GET /termine.rss` – global RSS feed.
+/// `GET /events.rss` – global RSS feed.
 ///
 /// Spec: §5.9.5, §5.2
 pub async fn events_rss(headers: HeaderMap, uri: Uri, data: &FedData) -> Result<Response> {

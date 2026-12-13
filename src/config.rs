@@ -44,7 +44,7 @@ pub struct Config {
 /// `[instance]` section: metadata of the instance. The defaults are neutral
 /// (§5.14, ADR 0017): language `en`, timezone `UTC`, no region, country,
 /// bounding box or postal-code rule – an instance sets them in its
-/// configuration (e.g. the Saarland pilot in `demo/config/clubpub.toml`).
+/// configuration (e.g. the demo pilot in `demo/config/clubpub.toml`).
 ///
 /// Spec: §5.7.2 Configuration, §5.14
 #[derive(Debug, Clone, Deserialize)]
@@ -596,7 +596,7 @@ mod tests {
         // Neutral defaults: no bbox/region/country/pattern needed.
         assert!(Config::parse(MINIMAL).is_ok(), "neutral defaults");
         let ok = format!(
-            "{MINIMAL}[instance]\nbbox = [6.0, 49.0, 8.0, 50.0]\nregion = \"Saarland\"\ncountry = \"DE\"\nlanguage = \"de\"\ntimezone = \"Europe/Berlin\"\npostal_code_pattern = \"^[0-9]{{5}}$\"\n"
+            "{MINIMAL}[instance]\nbbox = [6.0, 49.0, 8.0, 50.0]\nregion = \"Testregion\"\ncountry = \"DE\"\nlanguage = \"de\"\ntimezone = \"America/New_York\"\npostal_code_pattern = \"^[0-9]{{5}}$\"\n"
         );
         let config = Config::parse(&ok).unwrap();
         assert_eq!(config.locale(), Locale::De);

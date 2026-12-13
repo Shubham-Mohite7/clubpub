@@ -9,9 +9,11 @@
 pub mod activities;
 pub mod actors;
 pub mod inbox;
+pub mod local_actor;
 pub mod nodeinfo;
 pub mod objects;
 pub mod outbox;
+pub mod verifier;
 pub mod webfinger;
 
 use crate::error::{Error, Result};
@@ -40,16 +42,33 @@ pub fn json_response<T: Serialize>(value: &T, content_type: &'static str) -> Res
     Ok(response)
 }
 
-/// Creates the federation configuration for the instance.
+/// Creates the federation configuration for the instance: domain, debug
+/// flag, `http_signature_compat` (signs `(request-target) content-type date
+/// digest host` without `(created)` – required for Mastodon) [Conv], the
+/// relay actor as `signed_fetch_actor` (secure-mode fetches [Spec 7.7]),
+/// and the [`verifier::ClubUrlVerifier`] for the domain blocklist (§5.12).
 ///
-/// Spec: §2.2 Rust stack, §5.7 Operations (`domain`, `debug`)
+/// Spec: §2.2 Rust stack, §5.5.4 (library coverage table), §5.7 Operations,
+/// §5.12 (SSRF)
 pub async fn config(state: AppState) -> anyhow::Result<FederationConfig<AppState>> {
     let domain = state.config.domain.clone();
     let debug = state.config.debug;
+    let db = state.db.clone();
+    let relay = crate::db::actors::find_actor_by_slug(&db, "relay")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("relay actor missing (ensure_relay must run first)"))?;
+    let relay = local_actor::LocalActor::new(relay)?;
+    let verifier = verifier::ClubUrlVerifier::new(db, debug);
     let config = FederationConfig::builder()
         .domain(domain)
         .app_data(state)
         .debug(debug)
+        // §5.5.4 coverage table: draft-10 style signatures without
+        // `(created)`/`(expires)`, required for Mastodon compatibility [Conv].
+        .http_signature_compat(true)
+        .url_verifier(Box::new(verifier))
+        // Signed fetches (secure mode) are signed with the relay actor [Spec].
+        .signed_fetch_actor(&relay)
         .build()
         .await?;
     Ok(config)

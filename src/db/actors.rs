@@ -94,6 +94,19 @@ pub async fn find_active_actor_by_slug(
         .await
 }
 
+/// Finds an actor by its `ap_id` (`{base_url}/v/{slug}` or `{base_url}/relay`).
+///
+/// Spec: §5.3 `actor.ap_id`, §5.2 URL scheme
+pub async fn find_actor_by_ap_id(
+    pool: &SqlitePool,
+    ap_id: &str,
+) -> Result<Option<Actor>, sqlx::Error> {
+    sqlx::query_as::<_, Actor>("SELECT * FROM actor WHERE ap_id = ?")
+        .bind(ap_id)
+        .fetch_optional(pool)
+        .await
+}
+
 /// Ensures the relay actor row exists (`kind = 'relay'`, slug `relay`,
 /// status `active`, freshly generated key pair); creates it on first start
 /// if missing, because key generation needs code.

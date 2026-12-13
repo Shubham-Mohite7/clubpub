@@ -296,6 +296,7 @@ version = "0.1.0"
 dependencies = [
  "activitypub_federation",
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",

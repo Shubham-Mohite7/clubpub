@@ -888,3 +888,28 @@ async fn fake_remote_serves_actor_and_records_signed_post() {
         serde_json::from_slice(&recorded.body).expect("recorded json");
     assert_eq!(recorded_body["type"], "Follow");
 }
+
+/// Spec: §5.12, §5.5.4 step 1, §5.11.5 – the federation `UrlVerifier`
+/// rejects blocked domains (exact host and subdomains) and allows others.
+#[tokio::test]
+async fn url_verifier_rejects_blocked_domains() {
+    use activitypub_federation::config::UrlVerifier;
+    use clubpub::db::blocks::insert_domain_block;
+    use clubpub::federation::verifier::ClubUrlVerifier;
+    use url::Url;
+
+    let app = common::app().await;
+    let verifier = ClubUrlVerifier::new(app.state.db.clone(), false);
+    let ok = Url::parse("https://mastodon.example/users/alice").unwrap();
+    let other = Url::parse("https://mobilizon.example/relay").unwrap();
+    assert!(verifier.verify(&ok).await.is_ok());
+    assert!(verifier.verify(&other).await.is_ok());
+
+    insert_domain_block(&app.state.db, "mastodon.example", Some("spam"), None, None)
+        .await
+        .unwrap();
+    assert!(verifier.verify(&ok).await.is_err());
+    let sub = Url::parse("https://a.b.mastodon.example/users/alice").unwrap();
+    assert!(verifier.verify(&sub).await.is_err());
+    assert!(verifier.verify(&other).await.is_ok());
+}

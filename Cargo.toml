@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 activitypub_federation = { version = "0.6", default-features = false, features = ["axum"] }
 anyhow = "1.0.105"
+async-trait = "0.1"   # implementing the federation library's async traits
 axum = "0.7.9"
 base64 = "0.22"        # HTTP Signature digest/signature encoding (draft-cavage) [Conv], same version as rsa
 chrono = "0.4.46"

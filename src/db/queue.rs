@@ -232,8 +232,8 @@ pub async fn cleanup_jobs(
 ) -> Result<u64, sqlx::Error> {
     let res = sqlx::query(
         "DELETE FROM delivery_job
-         WHERE (status = 'done' AND next_attempt_at < ?)
-            OR (status = 'failed' AND next_attempt_at < ?)",
+         WHERE (status = 'done' AND created_at < ?)
+            OR (status = 'failed' AND created_at < ?)",
     )
     .bind(done_before)
     .bind(failed_before)
@@ -320,4 +320,19 @@ pub async fn delete_follower_by_activity(
             .execute(pool)
             .await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// Deletes the follower rows whose personal inbox is `inbox_url` (a `410`
+/// from a personal inbox removes that actor's follows, §5.6).
+///
+/// Spec: §5.6 Delivery (classification: 410)
+pub async fn delete_followers_by_inbox(
+    pool: &SqlitePool,
+    inbox_url: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query("DELETE FROM follower WHERE inbox = ?")
+        .bind(inbox_url)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
 }

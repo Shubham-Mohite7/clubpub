@@ -122,6 +122,31 @@ impl TestApp {
         self.insert_club_full(&club).await
     }
 
+    /// Inserts a club with a freshly generated real RSA key pair (needed
+    /// when the delivery worker must sign with the club's key, e.g. AC-01).
+    pub async fn insert_club_real_keys(&self, slug: &str, name: &str, status: &str) -> i64 {
+        let keys = activitypub_federation::http_signatures::generate_actor_keypair()
+            .expect("generate keypair");
+        let club = NewClub {
+            slug,
+            name,
+            status,
+            summary: None,
+            category: Some("sport"),
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: None,
+            postal_code: None,
+            locality: None,
+            lat: Some(49.23),
+            lon: Some(7.0),
+            keys: &keys,
+        };
+        self.insert_club_full(&club).await
+    }
+
     /// Inserts a club via `db::actors::insert_club` with the given fields.
     pub async fn insert_club_full(&self, club: &NewClub<'_>) -> i64 {
         insert_club(&self.state.db, &self.state.config, club)

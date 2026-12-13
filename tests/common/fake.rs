@@ -66,6 +66,9 @@ pub async fn start() -> FakeRemote {
         .route("/users/alice", get(actor))
         .route("/inbox", post(record))
         .route("/users/alice/inbox", post(record))
+        // Delivery classification tests: answer with the given status code
+        // (429 also sends `Retry-After: 120`).
+        .route("/fail/:code", post(fail))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -88,6 +91,25 @@ pub async fn start() -> FakeRemote {
         received,
         _shutdown: handle,
     }
+}
+
+/// `POST /fail/:code` – answers with the status code from the path.
+async fn fail(
+    axum::extract::Path(code): axum::extract::Path<u16>,
+    req: Request<axum::body::Body>,
+) -> impl IntoResponse {
+    let (parts, body) = req.into_parts();
+    let _ = axum::body::to_bytes(body, 1024 * 1024).await;
+    let mut response = StatusCode::from_u16(code)
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+        .into_response();
+    if code == 429 {
+        response
+            .headers_mut()
+            .insert("retry-after", "120".parse().unwrap());
+    }
+    let _ = parts;
+    response
 }
 
 #[derive(Clone)]

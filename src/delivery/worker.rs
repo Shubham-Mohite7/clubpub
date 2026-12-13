@@ -1,40 +1,496 @@
-//! Background worker of the delivery queue.
+//! Background worker of the delivery queue (`delivery_job`, ADR 0004).
+//!
+//! Each run claims due jobs (`next_attempt_at = now + 2 min`, §5.6 claiming),
+//! signs the payload with the signing actor's key (draft-cavage [Conv],
+//! `sign_outgoing`) and POSTs it to exactly one inbox per job with a 5 s
+//! connect and 10 s total timeout. The response is classified per §5.6:
+//! 2xx → `done`; `410` → `failed` and the actor's follower rows with that
+//! personal inbox are deleted; other 4xx → `failed`; 408/425/429 → retry
+//! honoring `Retry-After` (cap 24 h); 5xx and network/timeout/DNS/TLS/connect
+//! errors → retry. Retries follow the schedule with ±20 % jitter, `failed`
+//! after attempt 10 or when the job is older than 3 days. Concurrency is
+//! limited to 16 jobs globally and 2 per host. A daily cleanup deletes `done`
+//! jobs older than 24 h and `failed` jobs older than 7 days.
+//!
+//! TODO(§5.6 host health): no host health tracking yet (ADR 0013 comes later).
 //!
 //! Spec: §5.6 Delivery, ADR 0004
 
-use crate::error::Result;
+use crate::db::actors::find_actor_by_id;
+use crate::db::blocks::domain_blocked;
+use crate::db::queue::{
+    claim_job, cleanup_inbox, cleanup_jobs, delete_followers_by_inbox, list_due_jobs,
+    mark_job_done, mark_job_failed, mark_job_retry,
+};
+use crate::error::{Error, Result};
+use crate::federation::remote_actor::now_rfc3339;
+use crate::federation::signatures::sign_outgoing;
 use crate::federation::FedData;
 use crate::state::AppState;
 use activitypub_federation::config::FederationConfig;
-use std::time::Duration;
+use base64::engine::general_purpose::STANDARD as Base64;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
+use url::Url;
 
-/// Interval between two runs.
-pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// Global concurrency limit for deliveries (§5.6; `[limits]` comes later).
+///
+/// Spec: §5.6 Delivery (concurrency)
+pub const MAX_CONCURRENCY: usize = 16;
 
-/// Runs forever and processes due jobs.
+/// Per-host concurrency limit for deliveries (§5.6; `[limits]` comes later).
+///
+/// Spec: §5.6 Delivery (concurrency)
+pub const MAX_PER_HOST: usize = 2;
+
+/// Connect timeout for one delivery (§5.6).
+///
+/// Spec: §5.6 Delivery (timeouts)
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Total timeout for one delivery (§5.6).
+///
+/// Spec: §5.6 Delivery (timeouts)
+pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Claim window: a claimed job becomes due again after 2 min (§5.6).
+///
+/// Spec: §5.6 Delivery (claiming)
+pub const CLAIM_WINDOW: Duration = Duration::from_secs(2 * 60);
+
+/// A job is `failed` after this many attempts (§5.6).
+///
+/// Spec: §5.6 Delivery (retry schedule)
+pub const MAX_ATTEMPTS: i64 = 10;
+
+/// A job older than this is `failed` (§5.6).
+///
+/// Spec: §5.6 Delivery (max job age)
+pub const MAX_JOB_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+/// Cap for a `Retry-After` honored on 408/425/429 (§5.6).
+///
+/// Spec: §5.6 Delivery (classification)
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many due jobs one run processes at most.
 ///
 /// Spec: §5.6 Delivery
+pub const BATCH_LIMIT: i64 = 64;
+
+/// Interval between cleanup runs.
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The retry schedule: delay before attempt `n` (1-based) in seconds –
+/// 0, 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 12 h, 24 h, 24 h; after attempt 10
+/// the job is `failed`.
+///
+/// Spec: §5.6 Delivery (retry schedule)
+pub fn retry_delay(attempt: i64) -> Duration {
+    const SCHEDULE: [u64; 10] = [0, 60, 300, 900, 3600, 10800, 21600, 43200, 86400, 86400];
+    let index = (attempt - 1).clamp(0, 9) as usize;
+    Duration::from_secs(SCHEDULE[index])
+}
+
+/// Applies ±20 % jitter to `delay` (deterministic pseudo-random from the
+/// current time, no extra dependency).
+///
+/// Spec: §5.6 Delivery (retry schedule, ±20 % jitter)
+pub fn jitter(delay: Duration) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() % 1000)
+        .unwrap_or(0);
+    let factor = 0.8 + 0.4 * (nanos as f64 / 1000.0);
+    delay.mul_f64(factor)
+}
+
+/// Outcome of one delivery attempt.
+///
+/// Spec: §5.6 Delivery (classification table)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    /// 2xx – delivered.
+    Done,
+    /// 410 or other permanent 4xx – `failed` (`purge_followers` on 410
+    /// from a personal inbox).
+    Failed { purge_followers: bool },
+    /// 408/425/429 with `Retry-After`, or 5xx/network – retry; `Some` =
+    /// honored `Retry-After` (already capped at 24 h), `None` = schedule.
+    Retry(Option<Duration>),
+}
+
+/// Classifies an HTTP status (or a network error) per the §5.6 table.
+///
+/// Spec: §5.6 Delivery (classification)
+pub fn classify(status: Option<u16>, retry_after: Option<Duration>) -> DeliveryOutcome {
+    let Some(s) = status else {
+        // Timeout, DNS, TLS, connect and other network errors → retry.
+        return DeliveryOutcome::Retry(None);
+    };
+    if (200..300).contains(&s) {
+        return DeliveryOutcome::Done;
+    }
+    if s == 410 {
+        return DeliveryOutcome::Failed {
+            purge_followers: true,
+        };
+    }
+    if matches!(s, 408 | 425 | 429) {
+        return DeliveryOutcome::Retry(Some(
+            retry_after.unwrap_or(Duration::ZERO).min(MAX_RETRY_AFTER),
+        ));
+    }
+    if (400..500).contains(&s) {
+        return DeliveryOutcome::Failed {
+            purge_followers: false,
+        };
+    }
+    DeliveryOutcome::Retry(None) // 5xx
+}
+
+/// Parses the `Retry-After` header (seconds or HTTP date) [Conv].
+///
+/// Spec: §5.6 Delivery (classification: 408/425/429)
+pub fn parse_retry_after(value: &str) -> Option<Duration> {
+    if let Ok(secs) = value.trim().parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let date = httpdate::parse_http_date(value.trim()).ok()?;
+    let secs = date.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(Duration::from_secs(secs.saturating_sub(now)))
+}
+
+/// Runs forever: polls `delivery_job` with the interval from
+/// [`AppState::delivery_poll_ms`], processes due jobs and cleans up daily.
+///
+/// Spec: §5.6 Delivery, ADR 0004
 pub async fn run(federation: FederationConfig<AppState>) {
-    let mut interval = tokio::time::interval(POLL_INTERVAL);
+    let mut last_cleanup = Instant::now();
     loop {
-        interval.tick().await;
+        let ms = federation.delivery_poll_ms.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(ms)).await;
         let data = federation.to_request_data();
         match process_due_jobs(&data).await {
             Ok(0) => {}
             Ok(sent) => tracing::debug!(sent, "deliveries processed"),
             Err(err) => tracing::warn!(%err, "delivery run failed"),
         }
+        if last_cleanup.elapsed() >= CLEANUP_INTERVAL {
+            last_cleanup = Instant::now();
+            if let Err(err) = cleanup(&data).await {
+                tracing::warn!(%err, "delivery cleanup failed");
+            }
+        }
     }
 }
 
-/// Processes all due jobs (`status = 'pending'`, `next_attempt_at <= now`):
-/// sign, send (timeout 10 s), mark `done` on success; on failure
-/// `attempts + 1` with exponential backoff; `failed` after roughly 3 days.
-/// Returns the number of processed jobs.
+/// Daily cleanup: `done` jobs older than 24 h, `failed` older than 7 days,
+/// `received_activity`/`inbox_queue` older than 7 days (§5.13).
 ///
-/// **Status: stub** – processes nothing yet and always returns 0.
+/// Spec: §5.6 Delivery (cleanup), §5.13
+pub async fn cleanup(data: &FedData) -> Result<()> {
+    let now = chrono::Utc::now();
+    let done_before = (now - chrono::Duration::hours(24))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let failed_before = (now - chrono::Duration::days(7))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let week_before = (now - chrono::Duration::days(7))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    cleanup_jobs(&data.db, &done_before, &failed_before).await?;
+    cleanup_inbox(&data.db, &week_before).await?;
+    Ok(())
+}
+
+/// Claims and delivers all due jobs. Returns the number of processed jobs.
 ///
-/// Spec: §5.6 Delivery (AC-02, AC-06)
-pub async fn process_due_jobs(_data: &FedData) -> Result<usize> {
-    Ok(0)
+/// Spec: §5.6 Delivery (claiming, signing, timeouts, classification, retry)
+pub async fn process_due_jobs(data: &FedData) -> Result<usize> {
+    let now = now_rfc3339();
+    let jobs = list_due_jobs(&data.db, &now, BATCH_LIMIT).await?;
+    if jobs.is_empty() {
+        return Ok(0);
+    }
+    let global = Arc::new(Semaphore::new(MAX_CONCURRENCY));
+    let hosts: Arc<Mutex<HashMap<String, Arc<Semaphore>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let mut handles = Vec::new();
+    for job in jobs {
+        // Claim: attempts + 1, due again after the claim window (§5.6).
+        let claimed_until = add_seconds(&now, CLAIM_WINDOW.as_secs() as i64);
+        claim_job(&data.db, &job, &claimed_until).await?;
+        let host = job
+            .host
+            .clone()
+            .or_else(|| {
+                Url::parse(&job.inbox_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
+            })
+            .unwrap_or_default();
+        let host_sem = {
+            let mut map = hosts.lock().expect("hosts lock");
+            Arc::clone(
+                map.entry(host)
+                    .or_insert_with(|| Arc::new(Semaphore::new(MAX_PER_HOST))),
+            )
+        };
+        let data = data.reset_request_count();
+        let global = Arc::clone(&global);
+        handles.push(tokio::spawn(async move {
+            let _global_permit = global.acquire_owned().await;
+            let _host_permit = host_sem.acquire_owned().await;
+            deliver_one(&data, &job).await;
+        }));
+    }
+    let mut processed = 0;
+    for handle in handles {
+        match handle.await {
+            Ok(()) => processed += 1,
+            Err(err) => tracing::warn!(%err, "delivery task panicked"),
+        }
+    }
+    Ok(processed)
+}
+
+/// Delivers one claimed job: sign with the actor's key, POST to the one
+/// inbox, classify, and update the job row.
+///
+/// Spec: §5.6 Delivery
+async fn deliver_one(data: &FedData, job: &crate::db::models::DeliveryJob) {
+    let result = deliver(data, job).await;
+    let now = now_rfc3339();
+    match result {
+        Ok(outcome) => match outcome {
+            DeliveryOutcome::Done => {
+                let _ = mark_job_done(&data.db, job.id).await;
+            }
+            DeliveryOutcome::Failed { purge_followers } => {
+                if purge_followers {
+                    if let Err(err) = delete_followers_by_inbox(&data.db, &job.inbox_url).await {
+                        tracing::warn!(%err, "could not purge followers on 410");
+                    }
+                }
+                let _ = mark_job_failed(&data.db, job.id, "delivery rejected (4xx)").await;
+            }
+            DeliveryOutcome::Retry(retry_after) => {
+                schedule_retry(data, job, &now, retry_after, "delivery failed, retrying").await;
+            }
+        },
+        Err(err) => {
+            tracing::debug!(job = job.id, %err, "delivery error");
+            schedule_retry(data, job, &now, None, &err.to_string()).await;
+        }
+    }
+}
+
+/// Schedules the next attempt (or `failed` after attempt 10 / 3 days old).
+///
+/// Spec: §5.6 Delivery (retry schedule)
+async fn schedule_retry(
+    data: &FedData,
+    job: &crate::db::models::DeliveryJob,
+    now: &str,
+    retry_after: Option<Duration>,
+    error: &str,
+) {
+    // The claim incremented attempts in the DB; the in-memory row is pre-claim.
+    let attempt = job.attempts + 1;
+    let created = chrono::DateTime::parse_from_rfc3339(&job.created_at)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now());
+    let age = chrono::Utc::now() - created;
+    if attempt >= MAX_ATTEMPTS || age > chrono::Duration::from_std(MAX_JOB_AGE).unwrap_or_default()
+    {
+        let _ = mark_job_failed(&data.db, job.id, error).await;
+        return;
+    }
+    let delay = match retry_after {
+        Some(d) => d,
+        None => jitter(retry_delay(attempt + 1)),
+    };
+    let retry_at = add_seconds(now, delay.as_secs() as i64);
+    let _ = mark_job_retry(&data.db, job.id, &retry_at, error).await;
+}
+
+/// Signs and sends one job; classifies the response. Blocked domains and
+/// non-`https` inboxes (unless debug) are rejected without a request.
+///
+/// Spec: §5.6 Delivery (signing, timeouts, classification), §5.12
+async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result<DeliveryOutcome> {
+    let actor = find_actor_by_id(&data.db, job.actor_id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let Some(private_key_pem) = actor.private_key_pem.clone() else {
+        return Ok(DeliveryOutcome::Failed {
+            purge_followers: false,
+        });
+    };
+    let inbox = Url::parse(&job.inbox_url)
+        .map_err(|err| Error::BadRequest(format!("bad inbox url: {err}")))?;
+    let host = match inbox.port() {
+        Some(port) => format!("{}:{}", inbox.host_str().unwrap_or(""), port),
+        None => inbox.host_str().unwrap_or("").to_owned(),
+    };
+    // §5.12: blocked domains are not contacted; non-https only in debug.
+    if domain_blocked(&data.db, inbox.host_str().unwrap_or("")).await? {
+        return Ok(DeliveryOutcome::Failed {
+            purge_followers: false,
+        });
+    }
+    if inbox.scheme() != "https" && !data.config.debug {
+        return Ok(DeliveryOutcome::Failed {
+            purge_followers: false,
+        });
+    }
+    let mut path = inbox.path().to_owned();
+    if let Some(query) = inbox.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    let payload = job.payload.as_bytes();
+    let key_id = format!("{}#main-key", actor.ap_id);
+    let signature = sign_outgoing(
+        &axum::http::Method::POST,
+        &path,
+        &host,
+        payload,
+        &private_key_pem,
+        &key_id,
+    )?;
+    let digest = format!("SHA-256={}", Base64.encode(Sha256::digest(payload)));
+    let date = httpdate::fmt_http_date(SystemTime::now());
+
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(TOTAL_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    let request = client
+        .post(inbox.clone())
+        .header("content-type", "application/activity+json")
+        .header("host", &host)
+        .header("date", &date)
+        .header("digest", digest)
+        .header("signature", signature)
+        .body(payload.to_vec())
+        .build()
+        .map_err(|err| Error::Internal(anyhow::anyhow!("build request: {err}")))?;
+    let response = client.execute(request).await;
+    match response {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_retry_after);
+            Ok(classify(Some(status), retry_after))
+        }
+        // Timeout, DNS, TLS, connect and other network errors → retry (§5.6).
+        Err(_) => Ok(classify(None, None)),
+    }
+}
+
+/// Adds `secs` to an RFC 3339 timestamp (storage format, §5.3).
+fn add_seconds(rfc3339: &str, secs: i64) -> String {
+    let parsed = chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now());
+    (parsed + chrono::Duration::seconds(secs))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classification_table_matches_spec() {
+        assert_eq!(classify(Some(200), None), DeliveryOutcome::Done);
+        assert_eq!(classify(Some(202), None), DeliveryOutcome::Done);
+        assert_eq!(
+            classify(Some(410), None),
+            DeliveryOutcome::Failed {
+                purge_followers: true
+            }
+        );
+        assert_eq!(
+            classify(Some(400), None),
+            DeliveryOutcome::Failed {
+                purge_followers: false
+            }
+        );
+        assert_eq!(
+            classify(Some(404), None),
+            DeliveryOutcome::Failed {
+                purge_followers: false
+            }
+        );
+        assert_eq!(
+            classify(Some(429), Some(Duration::from_secs(120))),
+            DeliveryOutcome::Retry(Some(Duration::from_secs(120)))
+        );
+        // Retry-After capped at 24 h.
+        assert_eq!(
+            classify(Some(429), Some(Duration::from_secs(48 * 3600))),
+            DeliveryOutcome::Retry(Some(MAX_RETRY_AFTER))
+        );
+        assert_eq!(
+            classify(Some(408), None),
+            DeliveryOutcome::Retry(Some(Duration::ZERO))
+        );
+        assert_eq!(
+            classify(Some(425), None),
+            DeliveryOutcome::Retry(Some(Duration::ZERO))
+        );
+        assert_eq!(classify(Some(500), None), DeliveryOutcome::Retry(None));
+        assert_eq!(classify(Some(503), None), DeliveryOutcome::Retry(None));
+        assert_eq!(classify(None, None), DeliveryOutcome::Retry(None)); // timeout/network
+    }
+
+    #[test]
+    fn retry_schedule_matches_spec() {
+        let expected = [0, 60, 300, 900, 3600, 10800, 21600, 43200, 86400, 86400];
+        for (i, secs) in expected.iter().enumerate() {
+            assert_eq!(
+                retry_delay(i as i64 + 1),
+                Duration::from_secs(*secs),
+                "attempt {}",
+                i + 1
+            );
+        }
+        assert_eq!(retry_delay(11), Duration::from_secs(86400));
+    }
+
+    #[test]
+    fn jitter_stays_within_20_percent() {
+        let base = Duration::from_secs(60);
+        for _ in 0..100 {
+            let j = jitter(base);
+            assert!(j >= Duration::from_millis(48_000), "{j:?}");
+            assert!(j <= Duration::from_millis(72_000), "{j:?}");
+        }
+    }
+
+    #[test]
+    fn retry_after_parsing() {
+        assert_eq!(parse_retry_after("120"), Some(Duration::from_secs(120)));
+        assert!(parse_retry_after("not a date").is_none());
+        let future = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(300));
+        let parsed = parse_retry_after(&future).expect("http date");
+        assert!(parsed <= Duration::from_secs(300) && parsed > Duration::from_secs(250));
+    }
 }

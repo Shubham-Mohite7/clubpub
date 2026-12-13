@@ -83,20 +83,138 @@ async fn ac01_mastodon_finds_club_via_webfinger_and_fetches_actor() {
     assert!(group["publicKey"]["publicKeyPem"].is_string());
 }
 
-/// AC-01, follow part: a signed `Follow` from a Mastodon account is accepted
-/// (202) and answered with `Accept{Follow}`, the follower is stored.
+/// AC-01, follow part: a signed `Follow` from a (fake) Mastodon account is
+/// accepted (202), the follower is stored, and the fake server receives a
+/// signed `Accept` whose `object` is the embedded `Follow` [Spec 7.5].
 ///
-/// Spec: §5.8 AC-01, §5.5 Follow [Spec 7.5]
+/// Spec: §5.8 AC-01, §5.5 Follow/Accept, §5.6 Delivery
 #[tokio::test]
-#[ignore = "spec §5.8 AC-01 – Follow/Accept processing (§5.5) not built yet"]
 async fn ac01_mastodon_finds_club_via_search_and_can_follow() {
-    let app = common::app().await;
-    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
-        .await;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
 
-    // Follow: signed Follow from a fake Mastodon account → 202, then
-    // Accept{Follow} in its inbox, follower stored.
-    todo!("fake Mastodon server: send signed Follow, receive Accept (§5.5)");
+    // debug = true: the fake server on http://localhost is reachable and
+    // the base URL is http://vereine.example.
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    // Short poll intervals for the two workers (via the test AppState).
+    app.state.inbox_poll_ms.store(50, Ordering::Relaxed);
+    app.state.delivery_poll_ms.store(50, Ordering::Relaxed);
+    let inbox_worker = tokio::spawn(clubpub::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(clubpub::delivery::worker::run(app.federation.clone()));
+
+    let fake = common::fake::start().await;
+    let follow = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "http://vereine.example/v/tv-musterdorf"
+    })
+    .to_string();
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let response = app
+        .request(common::fake::signed_post(
+            "/v/tv-musterdorf/inbox",
+            common::DOMAIN,
+            follow.as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    // The follower is stored once the inbound worker has run.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = clubpub::db::actors::count_followers(&app.state.db, club_id)
+            .await
+            .unwrap();
+        if count == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "follower not stored in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The fake server receives the signed Accept with the embedded Follow.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if !fake.received.lock().expect("lock").is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no Accept delivered to the fake server"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let recorded = fake.received.lock().expect("lock").remove(0);
+    assert_eq!(recorded.method, "POST");
+    assert_eq!(recorded.uri, "/users/alice/inbox");
+    let accept: serde_json::Value = serde_json::from_slice(&recorded.body).expect("accept json");
+    assert_eq!(accept["type"], "Accept");
+    assert_eq!(accept["actor"], "http://vereine.example/v/tv-musterdorf");
+    assert!(accept["id"]
+        .as_str()
+        .expect("id")
+        .starts_with("http://vereine.example/v/tv-musterdorf#accept-"));
+    assert_eq!(accept["object"]["type"], "Follow");
+    assert_eq!(
+        accept["object"]["id"],
+        format!("{}/follows/1", fake.base_url)
+    );
+    assert_eq!(accept["to"], serde_json::json!([fake.actor_id]));
+
+    // The Accept is signed with the club's key and the signature verifies.
+    let club = sqlx::query_as::<_, clubpub::db::models::Actor>(
+        "SELECT * FROM actor WHERE slug = 'tv-musterdorf'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    let signature_header = recorded
+        .headers
+        .get("signature")
+        .expect("signature header")
+        .to_str()
+        .expect("str")
+        .to_owned();
+    let params =
+        clubpub::federation::signatures::parse_signature_header(&signature_header).unwrap();
+    assert_eq!(
+        params.key_id,
+        "http://vereine.example/v/tv-musterdorf#main-key"
+    );
+    clubpub::federation::signatures::verify_signature(
+        &recorded.headers,
+        &axum::http::Method::POST,
+        &"/users/alice/inbox".parse().unwrap(),
+        &params,
+        &club.public_key_pem,
+    )
+    .expect("Accept signature must verify with the club public key");
+    // Digest header matches the body.
+    let digest = recorded
+        .headers
+        .get("digest")
+        .expect("digest")
+        .to_str()
+        .expect("str");
+    use base64::Engine;
+    use sha2::Digest;
+    assert_eq!(
+        digest,
+        format!(
+            "SHA-256={}",
+            base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&recorded.body))
+        )
+    );
+
+    inbox_worker.abort();
+    delivery_worker.abort();
 }
 
 /// AC-02: A new event appears in the follower's Mastodon timeline within one

@@ -1503,3 +1503,144 @@ async fn inbound_worker_discards_unknown_and_retries_failures() {
         .unwrap();
     assert_eq!(done, 1);
 }
+
+/// Spec: §5.6 Delivery – the worker classifies responses per the §5.6 table:
+/// 5xx → retry (attempts + 1, pending), 410 → failed + the actor's follower
+/// rows with that personal inbox are deleted, 429 → retry honoring
+/// `Retry-After`, 2xx → done.
+#[tokio::test]
+async fn delivery_worker_classifies_retries_and_purges_on_410() {
+    use clubpub::db::models::DeliveryJob;
+    use clubpub::db::queue::enqueue_delivery_job;
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+    let payload = r#"{"type":"Accept","actor":"http://vereine.example/v/tv-musterdorf"}"#;
+
+    async fn run_once(app: &common::TestApp) {
+        let data = app.federation.to_request_data();
+        clubpub::delivery::worker::process_due_jobs(&data)
+            .await
+            .expect("process_due_jobs");
+    }
+    async fn job(app: &common::TestApp) -> DeliveryJob {
+        sqlx::query_as::<_, DeliveryJob>("SELECT * FROM delivery_job ORDER BY id DESC LIMIT 1")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap()
+    }
+
+    // 500 → retry: still pending, attempts = 1 (claim), next_attempt_at in
+    // the future (schedule: attempt 2 after 1 min).
+    let inbox_500 = format!("{}/fail/500", fake.base_url);
+    enqueue_delivery_job(
+        &app.state.db,
+        club_id,
+        "http://vereine.example/v/tv-musterdorf#a1",
+        &inbox_500,
+        payload,
+    )
+    .await
+    .unwrap();
+    run_once(&app).await;
+    let j = job(&app).await;
+    assert_eq!(j.status, "pending");
+    assert_eq!(j.attempts, 1);
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    assert!(
+        j.next_attempt_at > now,
+        "retry scheduled: {}",
+        j.next_attempt_at
+    );
+    assert!(j.last_error.is_some());
+
+    // 429 with Retry-After: 120 → retry at ≈ now + 120 s.
+    let inbox_429 = format!("{}/fail/429", fake.base_url);
+    enqueue_delivery_job(
+        &app.state.db,
+        club_id,
+        "http://vereine.example/v/tv-musterdorf#a2",
+        &inbox_429,
+        payload,
+    )
+    .await
+    .unwrap();
+    run_once(&app).await;
+    let j = job(&app).await;
+    assert_eq!(j.status, "pending");
+    let next = chrono::DateTime::parse_from_rfc3339(&j.next_attempt_at)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let now = chrono::Utc::now();
+    let wait = (next - now).num_seconds();
+    assert!(
+        (100..=130).contains(&wait),
+        "Retry-After 120 honored (±jitter-free): {wait}s"
+    );
+
+    // 410 from a personal inbox → failed + follower rows with that inbox
+    // deleted.
+    let inbox_410 = format!("{}/fail/410", fake.base_url);
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, ?, ?, NULL, 'https://localhost/x/follows/1')",
+    )
+    .bind(club_id)
+    .bind("http://localhost/users/gone")
+    .bind(&inbox_410)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    enqueue_delivery_job(
+        &app.state.db,
+        club_id,
+        "http://vereine.example/v/tv-musterdorf#a3",
+        &inbox_410,
+        payload,
+    )
+    .await
+    .unwrap();
+    run_once(&app).await;
+    let j = job(&app).await;
+    assert_eq!(j.status, "failed");
+    let (followers,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM follower WHERE inbox = ?")
+        .bind(&inbox_410)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(followers, 0, "410 from a personal inbox purges the follows");
+
+    // 400 → failed permanently (no retry).
+    let inbox_400 = format!("{}/fail/400", fake.base_url);
+    enqueue_delivery_job(
+        &app.state.db,
+        club_id,
+        "http://vereine.example/v/tv-musterdorf#a4",
+        &inbox_400,
+        payload,
+    )
+    .await
+    .unwrap();
+    run_once(&app).await;
+    let j = job(&app).await;
+    assert_eq!(j.status, "failed");
+
+    // 202 → done.
+    enqueue_delivery_job(
+        &app.state.db,
+        club_id,
+        "http://vereine.example/v/tv-musterdorf#a5",
+        &fake.inbox_url,
+        payload,
+    )
+    .await
+    .unwrap();
+    run_once(&app).await;
+    let j = job(&app).await;
+    assert_eq!(j.status, "done");
+    // The fake server recorded the delivery, signed with the club key.
+    assert_eq!(fake.received.lock().expect("lock").len(), 1);
+}

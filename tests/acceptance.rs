@@ -847,7 +847,7 @@ async fn ac06_updating_and_deleting_an_event_is_delivered() {
 /// AC-07: The map shows all active clubs and upcoming events, filterable by
 /// category and date.
 ///
-/// Spec: §5.8 AC-07, §5.2 `/karte.geojson`, §4 F-04
+/// Spec: §5.8 AC-07, §5.2 `/map.geojson`, §4 F-04
 #[tokio::test]
 async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     let app = common::app().await;
@@ -867,7 +867,7 @@ async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     app.insert_event(active, "uuid-past", "Past", "2000-01-01T10:00:00Z")
         .await;
 
-    let response = app.get("/karte.geojson").await;
+    let response = app.get("/map.geojson").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_TYPE],
@@ -887,9 +887,9 @@ async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     assert!(!text.contains("Past"));
 
     // Filters (parameters per §5.9.1, decided Q-04): category, date, place.
-    let response = app.get("/karte.geojson?category=sports").await;
+    let response = app.get("/map.geojson?category=sports").await;
     assert_eq!(response.status(), StatusCode::OK);
-    let response = app.get("/karte.geojson?category=nope").await;
+    let response = app.get("/map.geojson?category=nope").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let from = (chrono::Utc::now() - chrono::Duration::days(1))
         .format("%Y-%m-%d")
@@ -897,16 +897,14 @@ async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     let to = (chrono::Utc::now() + chrono::Duration::days(10))
         .format("%Y-%m-%d")
         .to_string();
-    let response = app
-        .get(&format!("/karte.geojson?from={from}&to={to}"))
-        .await;
+    let response = app.get(&format!("/map.geojson?from={from}&to={to}")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let geojson = common::body_json(response).await;
     assert!(
         !geojson.to_string().contains("Upcoming"),
         "outside the window"
     );
-    let response = app.get("/karte.geojson?place=nowhere").await;
+    let response = app.get("/map.geojson?place=nowhere").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         common::body_json(response).await["features"]
@@ -919,7 +917,7 @@ async fn ac07_map_shows_active_clubs_and_upcoming_events_filterable() {
     // 304 on a matching If-None-Match.
     let response = app
         .request(
-            Request::get("/karte.geojson")
+            Request::get("/map.geojson")
                 .header(header::IF_NONE_MATCH, &etag)
                 .body(Body::empty())
                 .unwrap(),
@@ -968,7 +966,7 @@ async fn ac08_ical_feed_can_be_subscribed() {
 
     let unfold = |ics: &str| icalendar::parser::unfold(ics);
 
-    for uri in ["/termine.ics", "/v/tv-musterdorf.ics"] {
+    for uri in ["/events.ics", "/v/tv-musterdorf.ics"] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         assert!(response.headers()[header::CONTENT_TYPE]
@@ -1021,7 +1019,7 @@ async fn ac08_ical_feed_can_be_subscribed() {
     )
     .await
     .expect("update_event");
-    let response = app.get("/termine.ics").await;
+    let response = app.get("/events.ics").await;
     let ics = common::body_string(response).await;
     let unfolded = unfold(&ics);
     let cal = icalendar::parser::read_calendar(&unfolded).expect("parses");
@@ -1052,7 +1050,7 @@ async fn ac08_ical_feed_can_be_subscribed() {
     cancel_event(&data, &club, &uuid)
         .await
         .expect("cancel_event");
-    let response = app.get("/termine.ics").await;
+    let response = app.get("/events.ics").await;
     let ics = common::body_string(response).await;
     assert!(
         ics.contains("STATUS:CANCELLED"),
@@ -1063,7 +1061,7 @@ async fn ac08_ical_feed_can_be_subscribed() {
     delete_event(&data, &club, &uuid)
         .await
         .expect("delete_event");
-    let response = app.get("/termine.ics").await;
+    let response = app.get("/events.ics").await;
     let ics = common::body_string(response).await;
     assert!(
         !ics.contains(&format!("UID:{uuid}@")),
@@ -1089,7 +1087,7 @@ async fn ac08_ical_feed_can_be_subscribed() {
     )
     .await
     .expect("create_event");
-    let response = app.get("/termine.ics").await;
+    let response = app.get("/events.ics").await;
     let ics = common::body_string(response).await;
     for line in ics.split("\r\n") {
         assert!(line.len() <= 75, "folded at 75 octets: {}", line.len());

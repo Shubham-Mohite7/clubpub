@@ -9,7 +9,7 @@ http://localhost {
 		max_size 1MB
 	}
 
-	@backend path /healthz /.well-known/* /nodeinfo/* /api/* /inbox /relay /relay/* /v/* /e/* /n/* /karte.geojson /termine.ics /termine.rss
+	@backend path /healthz /.well-known/* /nodeinfo/* /api/* /inbox /relay /relay/* /v/* /e/* /n/* /map.geojson /events.ics /events.rss
 	handle @backend {
 		reverse_proxy backend:8080
 	}

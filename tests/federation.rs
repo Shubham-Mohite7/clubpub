@@ -2300,6 +2300,20 @@ async fn objects_use_instance_language_and_omit_unconfigured_region() {
     let note_value = serde_json::to_value(&note_obj).unwrap();
     assert_eq!(note_value["contentMap"]["en"], note_value["content"]);
     assert!(note_value["contentMap"].get("de").is_none());
+
+    // §5.9.4/§5.9.5: PRODID carries the upper-case instance language and
+    // the RSS channel <language> is the instance language (§5.14).
+    let response = app.get("/events.ics").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let ics = common::body_string(response).await;
+    assert!(
+        ics.contains("PRODID:-//ClubPub//vereine.example//EN\r\n"),
+        "{ics}"
+    );
+    let response = app.get("/events.rss").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rss = common::body_string(response).await;
+    assert!(rss.contains("<language>en</language>"), "{rss}");
 }
 
 /// Spec: §5.4.4 – `GET /n/{uuid}` serves the AS2 `Note` with `id`
@@ -2995,7 +3009,7 @@ async fn insert_event_full(app: &common::TestApp, club_id: i64, ev: EvFull<'_>) 
     .unwrap();
 }
 
-/// Spec: §5.9.3, §5.9.1, §5.9.2 – `/karte.geojson`: FeatureCollection of
+/// Spec: §5.9.3, §5.9.1, §5.9.2 – `/map.geojson`: FeatureCollection of
 /// Point features; active clubs with coordinates and events within the
 /// default window (today..today+90 d); cancelled excluded, postponed
 /// included with status; events without own coordinates fall back to the
@@ -3143,7 +3157,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
     )
     .await;
 
-    let response = app.get("/karte.geojson").await;
+    let response = app.get("/map.geojson").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_TYPE],
@@ -3248,7 +3262,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
     // 304 on a matching If-None-Match.
     let response = app
         .request(
-            Request::get("/karte.geojson")
+            Request::get("/map.geojson")
                 .header(header::IF_NONE_MATCH, &etag)
                 .body(Body::empty())
                 .unwrap(),
@@ -3258,7 +3272,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
 
     // category filter: only music events (club tv-musterdorf is sports, so
     // its feature disappears; the event uuid-own has category music).
-    let response = app.get("/karte.geojson?category=music").await;
+    let response = app.get("/map.geojson?category=music").await;
     let geojson = common::body_json(response).await;
     let ids: Vec<&str> = geojson["features"]
         .as_array()
@@ -3269,7 +3283,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
     assert_eq!(ids, vec!["event:uuid-own"], "only the music event");
 
     // place filter: case-insensitive locality, exact postal code.
-    let response = app.get("/karte.geojson?place=MUSTERDORF").await;
+    let response = app.get("/map.geojson?place=MUSTERDORF").await;
     let geojson = common::body_json(response).await;
     let ids: Vec<&str> = geojson["features"]
         .as_array()
@@ -3282,7 +3296,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
         ids.contains(&"event:uuid-fallback"),
         "club fallback for place"
     );
-    let response = app.get("/karte.geojson?place=66123").await;
+    let response = app.get("/map.geojson?place=66123").await;
     let geojson = common::body_json(response).await;
     let ids: Vec<&str> = geojson["features"]
         .as_array()
@@ -3291,7 +3305,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
         .filter_map(|f| f["id"].as_str())
         .collect();
     assert!(ids.contains(&"club:tv-musterdorf"), "exact postal match");
-    let response = app.get("/karte.geojson?place=nowhere").await;
+    let response = app.get("/map.geojson?place=nowhere").await;
     let geojson = common::body_json(response).await;
     assert_eq!(geojson["features"].as_array().unwrap().len(), 0);
 
@@ -3302,9 +3316,7 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
     let to = (chrono::Utc::now() + chrono::Duration::days(55))
         .format("%Y-%m-%d")
         .to_string();
-    let response = app
-        .get(&format!("/karte.geojson?from={from}&to={to}"))
-        .await;
+    let response = app.get(&format!("/map.geojson?from={from}&to={to}")).await;
     let geojson = common::body_json(response).await;
     let ids: Vec<&str> = geojson["features"]
         .as_array()
@@ -3320,18 +3332,18 @@ async fn geojson_map_clubs_and_events_with_filters_etag() {
 
     // 400 on bad parameters.
     assert_eq!(
-        app.get("/karte.geojson?category=nope").await.status(),
+        app.get("/map.geojson?category=nope").await.status(),
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        app.get("/karte.geojson?from=2027-13-40").await.status(),
+        app.get("/map.geojson?from=2027-13-40").await.status(),
         StatusCode::BAD_REQUEST
     );
     let f = (chrono::Utc::now() + chrono::Duration::days(400))
         .format("%Y-%m-%d")
         .to_string();
     assert_eq!(
-        app.get(&format!("/karte.geojson?from=2027-01-01&to={f}"))
+        app.get(&format!("/map.geojson?from=2027-01-01&to={f}"))
             .await
             .status(),
         StatusCode::BAD_REQUEST,
@@ -3394,7 +3406,7 @@ fn prop_date<'a>(props: &'a [(String, String, bool)], name: &str) -> Option<(&'a
         .map(|(_, v, d)| (v.as_str(), *d))
 }
 
-/// Spec: §5.9.4, §5.9.1 – `/termine.ics` and `/v/{slug}.ics`: parses with a
+/// Spec: §5.9.4, §5.9.1 – `/events.ics` and `/v/{slug}.ics`: parses with a
 /// real iCal parser; calendar and VEVENT properties as listed; UTC times for
 /// timed events, `VALUE=DATE` (exclusive DTEND) for all-day in the event's
 /// timezone; DTEND omitted without end; GEO only for own coordinates;
@@ -3526,7 +3538,7 @@ async fn ical_feeds_parse_and_vevent_fields() {
         .unwrap();
 
     for (uri, calname) in [
-        ("/termine.ics", "Vereine im Saarland".to_string()), // instance name default
+        ("/events.ics", "Vereine im Saarland".to_string()), // instance name default
         ("/v/tv-musterdorf.ics", "TV Musterdorf".to_string()),
     ] {
         let response = app.get(uri).await;
@@ -3654,14 +3666,14 @@ async fn ical_feeds_parse_and_vevent_fields() {
     }
 
     // 304 on a matching If-None-Match.
-    let response = app.get("/termine.ics").await;
+    let response = app.get("/events.ics").await;
     let etag = response.headers()[header::ETAG]
         .to_str()
         .unwrap()
         .to_owned();
     let response = app
         .request(
-            Request::get("/termine.ics")
+            Request::get("/events.ics")
                 .header(header::IF_NONE_MATCH, &etag)
                 .body(Body::empty())
                 .unwrap(),
@@ -3671,12 +3683,12 @@ async fn ical_feeds_parse_and_vevent_fields() {
 
     // 400 on a bad parameter.
     assert_eq!(
-        app.get("/termine.ics?from=nope").await.status(),
+        app.get("/events.ics?from=nope").await.status(),
         StatusCode::BAD_REQUEST
     );
 
     // limit applies (max 5000, default 2000).
-    let response = app.get("/termine.ics?limit=2").await;
+    let response = app.get("/events.ics?limit=2").await;
     let body = common::body_string(response).await;
     let (_, events) = parse_ics(&body);
     assert_eq!(events.len(), 2, "limit=2");
@@ -3716,7 +3728,7 @@ async fn ical_long_description_folds_on_utf8_boundaries() {
         .await
         .unwrap();
 
-    let response = app.get("/termine.ics").await;
+    let response = app.get("/events.ics").await;
     let body = common::body_string(response).await;
     for line in body.split("\r\n") {
         assert!(line.len() <= 75, "folded at 75 octets: {}", line.len());
@@ -3742,7 +3754,7 @@ async fn ical_long_description_folds_on_utf8_boundaries() {
     );
 }
 
-/// Spec: §5.9.5, §5.9.1 – `/termine.rss` and `/v/{slug}.rss`: RSS 2.0 that
+/// Spec: §5.9.5, §5.9.1 – `/events.rss` and `/v/{slug}.rss`: RSS 2.0 that
 /// parses with a real parser (test dev-dependency `rss`, ADR 0016); events
 /// and notes newest `published` first; cancelled/deleted omitted; no date
 /// window by default (`from`/`to` filter events only when given); notes
@@ -3820,7 +3832,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
         .await
         .unwrap();
 
-    for uri in ["/termine.rss", "/v/tv-musterdorf.rss"] {
+    for uri in ["/events.rss", "/v/tv-musterdorf.rss"] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         assert_eq!(
@@ -3843,7 +3855,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
         let channel = rss::Channel::read_from(body.as_bytes()).expect("parses as RSS");
         assert_eq!(
             channel.title(),
-            if uri == "/termine.rss" {
+            if uri == "/events.rss" {
                 "Vereine im Saarland"
             } else {
                 "TV Musterdorf"
@@ -3915,14 +3927,14 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
     }
 
     // 304 on a matching If-None-Match.
-    let response = app.get("/termine.rss").await;
+    let response = app.get("/events.rss").await;
     let etag = response.headers()[header::ETAG]
         .to_str()
         .unwrap()
         .to_owned();
     let response = app
         .request(
-            Request::get("/termine.rss")
+            Request::get("/events.rss")
                 .header(header::IF_NONE_MATCH, &etag)
                 .body(Body::empty())
                 .unwrap(),
@@ -3931,7 +3943,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
 
     // limit (max 100).
-    let response = app.get("/termine.rss?limit=1").await;
+    let response = app.get("/events.rss?limit=1").await;
     let body = common::body_string(response).await;
     assert_eq!(
         rss::Channel::read_from(body.as_bytes())
@@ -3948,7 +3960,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
     let to = (chrono::Utc::now() + chrono::Duration::days(40))
         .format("%Y-%m-%d")
         .to_string();
-    let response = app.get(&format!("/termine.rss?from={from}&to={to}")).await;
+    let response = app.get(&format!("/events.rss?from={from}&to={to}")).await;
     let body = common::body_string(response).await;
     let channel = rss::Channel::read_from(body.as_bytes()).unwrap();
     assert_eq!(
@@ -3963,16 +3975,14 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
     let to2 = (chrono::Utc::now() + chrono::Duration::days(110))
         .format("%Y-%m-%d")
         .to_string();
-    let response = app
-        .get(&format!("/termine.rss?from={from2}&to={to2}"))
-        .await;
+    let response = app.get(&format!("/events.rss?from={from2}&to={to2}")).await;
     let body = common::body_string(response).await;
     let channel = rss::Channel::read_from(body.as_bytes()).unwrap();
     assert_eq!(channel.items().len(), 1, "only the note");
     assert!(channel.items()[0].guid().unwrap().value().contains("/n/"));
 
     // category filter (club's category for the note, effective for the event).
-    let response = app.get("/termine.rss?category=music").await;
+    let response = app.get("/events.rss?category=music").await;
     let body = common::body_string(response).await;
     assert_eq!(
         rss::Channel::read_from(body.as_bytes())
@@ -3981,7 +3991,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
             .len(),
         0
     );
-    let response = app.get("/termine.rss?category=sports").await;
+    let response = app.get("/events.rss?category=sports").await;
     let body = common::body_string(response).await;
     assert_eq!(
         rss::Channel::read_from(body.as_bytes())
@@ -3991,7 +4001,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
         2
     );
     // place filter via the club.
-    let response = app.get("/termine.rss?place=66123").await;
+    let response = app.get("/events.rss?place=66123").await;
     let body = common::body_string(response).await;
     assert_eq!(
         rss::Channel::read_from(body.as_bytes())
@@ -4000,7 +4010,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
             .len(),
         2
     );
-    let response = app.get("/termine.rss?place=nowhere").await;
+    let response = app.get("/events.rss?place=nowhere").await;
     let body = common::body_string(response).await;
     assert_eq!(
         rss::Channel::read_from(body.as_bytes())
@@ -4012,7 +4022,7 @@ async fn rss_feeds_parse_ordering_items_and_channel() {
 
     // 400 on a bad parameter.
     assert_eq!(
-        app.get("/termine.rss?to=2027-01-01&from=2027-06-01")
+        app.get("/events.rss?to=2027-01-01&from=2027-06-01")
             .await
             .status(),
         StatusCode::BAD_REQUEST

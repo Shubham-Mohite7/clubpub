@@ -6,7 +6,7 @@ installation ([spec §5.7.4](../docs/spec.md#574-installation-ac-10)).
 
 ```
 browser ──► Caddy :80 ──┬─ /v/* /e/* /n/* /inbox /relay* /.well-known/* /nodeinfo/*
-                        │  /karte.geojson /termine.ics /termine.rss /healthz  ──► ClubPub backend
+                        │  /map.geojson /events.ics /events.rss /healthz  ──► ClubPub backend
                         └─ everything else ──► demo UI (static files)
 ```
 
@@ -41,8 +41,8 @@ curl -si http://localhost/v/tv-musterdorf | head -3
 # The club's outbox with its events
 curl -s -H 'Accept: application/activity+json' 'http://localhost/v/tv-musterdorf/outbox?page=1'
 # Feeds
-curl -s http://localhost/termine.ics | head -20
-curl -s http://localhost/karte.geojson
+curl -s http://localhost/events.ics | head -20
+curl -s http://localhost/map.geojson
 ```
 
 ## Pieces

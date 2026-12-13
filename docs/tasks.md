@@ -16,7 +16,7 @@ the pilot defers are marked *(MVP)*.
 | P1 | Receive pipeline, follow/unfollow, remote actors, basic delivery | §5.5.4, §5.5.1, §5.6 | AC-01, AC-09, AC-14 |
 | P2 | Events: date/place line, Event object, `GET /e/{uuid}`, Create/Update/Delete, cancel, postpone, coalescing; relay Announce, backfill, relay outbox; club outbox pages | §5.4.3, §5.4.5, §5.5.3, §5.6, §5.11.3 | AC-02, AC-03, AC-04, AC-06, AC-11, AC-12, AC-13 |
 | P3 | Announcements (`note`), `GET /n/{uuid}`; `Update{Group}` | §5.4.4, §5.4.1 | AC-18 (rest) |
-| P4 | Categories, `/karte.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
+| P4 | Categories, `/map.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
 | P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 |
 | P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
@@ -120,15 +120,15 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-04 Map data – §5.9
 
-- [x] `GET /karte.geojson` with filters (§5.9.1 params, §5.9.2 window), FeatureCollection per §5.9.3, strong ETag/304 – `src/feeds/geojson.rs` → **AC-07** (enabled)
+- [x] `GET /map.geojson` with filters (§5.9.1 params, §5.9.2 window), FeatureCollection per §5.9.3, strong ETag/304 – `src/feeds/geojson.rs` → **AC-07** (enabled)
 - [x] Categories enum with German labels and Mobilizon ids – §5.9.6
 - [x] Shared §5.9.1 query parameters + §5.9.2 selection (`src/feeds/mod.rs`, `src/db/feeds.rs`)
 - [ ] Map and list in the reference UI (UI repository) – §5.10.4
 
 ### F-05 Feeds – §5.9.4, §5.9.5
 
-- [x] iCal global (`/termine.ics`) and per club (`/v/{slug}.ics`), serialized by hand (ADR 0016), default window today−30d..today+365d, ETag/304 – `src/feeds/ical.rs` → **AC-08** (enabled)
-- [x] RSS global (`/termine.rss`) and per club (`/v/{slug}.rss`), serialized by hand (ADR 0016), events+notes newest first, ETag/304/Last-Modified – `src/feeds/rss.rs`
+- [x] iCal global (`/events.ics`) and per club (`/v/{slug}.ics`), serialized by hand (ADR 0016), default window today−30d..today+365d, ETag/304 – `src/feeds/ical.rs` → **AC-08** (enabled)
+- [x] RSS global (`/events.rss`) and per club (`/v/{slug}.rss`), serialized by hand (ADR 0016), events+notes newest first, ETag/304/Last-Modified – `src/feeds/rss.rs`
 
 ### F-06 Inbox – §5.5.2
 

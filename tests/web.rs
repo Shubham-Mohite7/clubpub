@@ -113,10 +113,10 @@ async fn stubs_return_501() {
     assert_eq!(response.status(), StatusCode::OK);
     // Map and all feeds (§5.9) are implemented now: 200 for everyone.
     for uri in [
-        "/karte.geojson",
-        "/termine.ics",
+        "/map.geojson",
+        "/events.ics",
         "/v/tv-musterdorf.ics",
-        "/termine.rss",
+        "/events.rss",
         "/v/tv-musterdorf.rss",
     ] {
         let response = app.get(uri).await;

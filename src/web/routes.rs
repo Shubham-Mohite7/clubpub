@@ -51,9 +51,9 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         .route("/e/:uuid", get(federation::objects::event))
         .route("/n/:uuid", get(federation::objects::note))
         // Feeds and map
-        .route("/termine.ics", get(feeds_ical))
-        .route("/termine.rss", get(feeds_rss))
-        .route("/karte.geojson", get(crate::feeds::geojson::map_geojson))
+        .route("/events.ics", get(feeds_ical))
+        .route("/events.rss", get(feeds_rss))
+        .route("/map.geojson", get(crate::feeds::geojson::map_geojson))
         .layer(FederationMiddleware::new(federation))
         .layer(TraceLayer::new_for_http())
         // §5.12: security headers on every backend response. Added last, so
@@ -76,7 +76,7 @@ pub async fn healthz(data: FedData) -> Result<&'static str> {
     Ok("ok")
 }
 
-/// `GET /termine.ics` – global iCal feed (RFC 5545).
+/// `GET /events.ics` – global iCal feed (RFC 5545).
 ///
 /// Spec: §5.2 URL scheme, §5.9.4, §4 F-05 (AC-08)
 pub async fn feeds_ical(
@@ -87,7 +87,7 @@ pub async fn feeds_ical(
     crate::feeds::ical::events_ical(headers, uri, &data).await
 }
 
-/// `GET /termine.rss` – global RSS feed.
+/// `GET /events.rss` – global RSS feed.
 ///
 /// Spec: §5.2 URL scheme, §5.9.5, §4 F-05
 pub async fn feeds_rss(

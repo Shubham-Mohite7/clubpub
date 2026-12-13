@@ -1,4 +1,4 @@
-//! `GET /karte.geojson` – map data as GeoJSON (RFC 7946), serialized with
+//! `GET /map.geojson` – map data as GeoJSON (RFC 7946), serialized with
 //! `serde_json` (ADR 0016).
 //!
 //! Spec: §5.9.3, §5.9.1, §5.9.2
@@ -33,7 +33,7 @@ fn round5(value: f64) -> f64 {
     (value * 1e5).round() / 1e5
 }
 
-/// `GET /karte.geojson` – `FeatureCollection` of `Point` features: events
+/// `GET /map.geojson` – `FeatureCollection` of `Point` features: events
 /// (club active, not deleted, not cancelled, within the window; postponed
 /// included) and active clubs with coordinates. Events without own or club
 /// coordinates and clubs without coordinates are omitted; dates never

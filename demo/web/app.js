@@ -1,5 +1,5 @@
 // Demo frontend for ClubPub – no build step, no external resources.
-// Data: /karte.geojson (map data, spec §5.9.3) and the backend's ActivityPub
+// Data: /map.geojson (map data, spec §5.9.3) and the backend's ActivityPub
 // objects (Accept: application/activity+json). The backend answers browser
 // requests to /v/{slug}, /e/{uuid}, /n/{uuid} with 303 to /verein/{slug},
 // /termin/{uuid}, /mitteilung/{uuid}; Caddy serves index.html for these paths.
@@ -320,7 +320,7 @@ function realMap(clubs) {
 
 async function homeView() {
   setTitle("Start");
-  const geo = await getJson("/karte.geojson", "application/geo+json");
+  const geo = await getJson("/map.geojson", "application/geo+json");
   const clubFeatures = geo.features.filter((f) => f.properties.type === "club");
   const eventFeatures = geo.features.filter((f) => f.properties.type === "event");
   const groups = await Promise.all(
@@ -380,8 +380,8 @@ async function homeView() {
         el(
           "p",
           { class: "buttons", style: "margin-block-start: 1rem" },
-          el("a", { class: "button", href: "/termine.ics" }, "📅 Alle Termine abonnieren"),
-          el("a", { class: "button", href: "/termine.rss" }, "RSS"),
+          el("a", { class: "button", href: "/events.ics" }, "📅 Alle Termine abonnieren"),
+          el("a", { class: "button", href: "/events.rss" }, "RSS"),
         ),
       ),
     ),
@@ -421,7 +421,7 @@ async function clubView(slug) {
     fetchAs2(`/v/${slug}`),
     fetchAs2(`/v/${slug}/outbox?page=1`).catch(() => ({ orderedItems: [] })),
     fetchAs2(`/v/${slug}/followers`).catch(() => ({ totalItems: 0 })),
-    getJson("/karte.geojson", "application/geo+json").catch(() => ({ features: [] })),
+    getJson("/map.geojson", "application/geo+json").catch(() => ({ features: [] })),
   ]);
   const feature = geo.features.find((f) => f.properties.type === "club" && f.properties.slug === slug);
   const cat = feature?.properties.category;

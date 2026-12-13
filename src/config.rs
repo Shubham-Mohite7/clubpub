@@ -155,10 +155,10 @@ impl Config {
             && self
                 .domain
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
         anyhow::ensure!(
             valid_domain,
-            "domain must be a plain host name without scheme and port: {:?}",
+            "domain must be a plain lowercase host name without scheme and port: {:?}",
             self.domain
         );
         // §5.7.2, §5.3: [web].base_url must equal `{base_url}` exactly
@@ -349,7 +349,12 @@ mod tests {
 
     #[test]
     fn domain_with_scheme_or_port_is_rejected() {
-        for domain in ["https://vereine.example", "vereine.example:8080", ""] {
+        for domain in [
+            "https://vereine.example",
+            "vereine.example:8080",
+            "",
+            "Vereine.example",
+        ] {
             let text = format!(
                 "domain = {domain:?}\nlisten = \"127.0.0.1:8080\"\ndata_dir = \"d\"\nadmin_email = \"a@b\"\n"
             );

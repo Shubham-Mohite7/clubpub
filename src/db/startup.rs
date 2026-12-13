@@ -102,6 +102,13 @@ async fn pre_migration_backup(
 ) -> anyhow::Result<PathBuf> {
     let backups_dir = config.data_dir.join(BACKUPS_DIR);
     std::fs::create_dir_all(&backups_dir)?;
+    // The directory is private, so the backup is never readable by others,
+    // not even between `VACUUM INTO` and the `chmod` below (§5.7.5).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&backups_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let file = backups_dir.join(format!("pre-migrate-{last_migration}-{timestamp}.sqlite"));
     // Escape single quotes for the SQL string literal; the path comes from our

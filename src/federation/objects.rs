@@ -23,7 +23,9 @@ use crate::federation::FedData;
 pub struct Place {
     #[serde(rename = "type")]
     pub kind: PlaceType,
-    pub name: String,
+    /// Omitted when empty (e.g. a club with coordinates only, §5.4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latitude: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

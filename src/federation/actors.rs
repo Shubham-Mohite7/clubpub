@@ -254,7 +254,7 @@ fn redirect_to_web(config: &crate::config::Config, actor: &Actor) -> Response {
 /// Spec: §5.2 status table
 fn forbidden_response(actor: &Actor) -> Result<Response> {
     let body = serde_json::json!({
-        "error": "forbidden",
+        "error": "club_suspended",
         "message": format!("club '{}' is suspended", actor.slug),
     });
     let mut response = crate::federation::json_response(&body, "application/json")?;
@@ -392,11 +392,12 @@ fn club_location(
     };
     Some(crate::federation::objects::Place {
         kind: PlaceType::Place,
-        name: address_line(
+        name: Some(address_line(
             actor.street.as_deref(),
             actor.postal_code.as_deref(),
             actor.locality.as_deref(),
-        ),
+        ))
+        .filter(|line| !line.is_empty()),
         latitude,
         longitude,
         address,

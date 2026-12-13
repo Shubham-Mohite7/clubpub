@@ -603,6 +603,15 @@ async fn ac30_startup_backup_and_domain_guard() {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600, "mode 0600, got {mode:o}");
+        let dir_mode = std::fs::metadata(data_dir.join("backups"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            dir_mode & 0o777,
+            0o700,
+            "backups dir 0700, got {dir_mode:o}"
+        );
     }
     // Migration 2 is applied now, the instance row exists.
     let versions: Vec<(i64,)> =
@@ -619,7 +628,16 @@ async fn ac30_startup_backup_and_domain_guard() {
 
     // (a) A changed domain aborts with an error naming both domains and
     // leaves the database file byte-identical.
-    let before = std::fs::read(&db_path).unwrap();
+    // Compare the main file and the WAL: in WAL mode a stray write would land
+    // in `-wal`, not in the main file.
+    let wal_path = data_dir.join("clubpub.sqlite-wal");
+    let snapshot = || {
+        (
+            std::fs::read(&db_path).unwrap(),
+            std::fs::read(&wal_path).unwrap_or_default(),
+        )
+    };
+    let before = snapshot();
     let mut config = common::base_config(&data_dir);
     config.domain = "other.example".to_owned();
     let err = match clubpub::build(config).await {
@@ -631,8 +649,11 @@ async fn ac30_startup_backup_and_domain_guard() {
         message.contains("vereine.example") && message.contains("other.example"),
         "error names both domains: {message}"
     );
-    let after = std::fs::read(&db_path).unwrap();
-    assert_eq!(before, after, "database unchanged after aborted start");
+    let after = snapshot();
+    assert!(
+        before == after,
+        "database and WAL unchanged after aborted start"
+    );
 }
 
 /// AC-31: Every mail trigger produces exactly one mail (or `pending_mail` row)

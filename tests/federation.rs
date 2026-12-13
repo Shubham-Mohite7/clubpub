@@ -203,7 +203,10 @@ async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
     assert_eq!(group["location"]["type"], "Place");
     assert_eq!(group["location"]["latitude"], 49.23);
     assert_eq!(group["location"]["longitude"], 7.0);
-    assert_eq!(group["location"]["name"], "");
+    assert!(
+        group["location"].get("name").is_none(),
+        "coordinates only: no empty Place name"
+    );
     assert!(group["location"].get("address").is_none());
     // Coordinates are JSON floats: 7.0, never 7 (§5.4 [Conv: Mobilizon]).
     assert!(body.contains("\"longitude\":7.0"), "float, not int: {body}");
@@ -470,7 +473,7 @@ async fn actor_fetch_returns_403_for_suspended_club() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let body = common::body_json(response).await;
-    assert_eq!(body["error"], "forbidden");
+    assert_eq!(body["error"], "club_suspended");
     assert_ne!(body["type"], "Tombstone", "no Tombstone for suspended");
 
     // Browser request → 303 to the web UI.

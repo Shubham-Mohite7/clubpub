@@ -382,4 +382,77 @@ mod tests {
             .unwrap();
         assert!(fk.is_empty(), "foreign key violations: {fk:?}");
     }
+    /// Spec: §5.3 revision 4 – migration 4 rebuilds `event` (new columns
+    /// `category`, `previous_start_time`, `federate_after`, `sequence`,
+    /// `likes_count`, `announces_count`, the `end_time >= start_time` CHECK and
+    /// the §5.3 indexes) without losing rows.
+    #[tokio::test]
+    async fn migration4_event_revision4_keeps_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        // One single connection throughout (see migration 2 test).
+        let mut conn = pool.acquire().await.unwrap();
+
+        migrator.run_to(20261214000000, &mut *conn).await.unwrap();
+        sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem)
+             VALUES ('group', 'tv-musterdorf', 'https://vereine.example/v/tv-musterdorf', 'TV Musterdorf', 'active', 'PRIVATE', 'PUBLIC')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let (actor_id,): (i64,) =
+            sqlx::query_as("SELECT id FROM actor WHERE slug = 'tv-musterdorf'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO event (uuid, actor_id, name, start_time, end_time) VALUES ('uuid-1', ?, 'Kinderturnen', '2027-01-15T16:00:00Z', '2027-01-15T17:00:00Z')",
+        )
+        .bind(actor_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        migrator.run(&mut *conn).await.unwrap();
+
+        // Row survived the rebuild; new columns have their defaults.
+        let event = sqlx::query_as::<_, crate::db::models::Event>(
+            "SELECT * FROM event WHERE uuid = 'uuid-1'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(event.name, "Kinderturnen");
+        assert_eq!(event.category, None);
+        assert_eq!(event.sequence, 0);
+        assert_eq!(event.likes_count, 0);
+        assert_eq!(event.announces_count, 0);
+        assert_eq!(event.federate_after, None);
+        assert_eq!(event.previous_start_time, None);
+
+        // CHECK: end_time >= start_time is now enforced.
+        let bad = sqlx::query(
+            "INSERT INTO event (uuid, actor_id, name, start_time, end_time) VALUES ('uuid-2', ?, 'x', '2027-01-15T17:00:00Z', '2027-01-15T16:00:00Z')",
+        )
+        .bind(actor_id)
+        .execute(&mut *conn)
+        .await;
+        assert!(bad.is_err(), "CHECK end_time >= start_time must reject");
+
+        // Index of §5.3.
+        let (idx,): (String,) =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'event_actor_start_idx'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(idx.contains("actor_id, start_time"), "{idx}");
+
+        let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(fk.is_empty(), "foreign key violations: {fk:?}");
+    }
 }

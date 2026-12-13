@@ -60,8 +60,14 @@ pub struct Event {
     pub actor_id: i64,
     pub name: String,
     pub content: String,
+    /// NULL = the club's category (§5.9.6 slug).
+    pub category: Option<String>,
     pub start_time: String,
     pub end_time: Option<String>,
+    /// Set on the first postponement, FEP-8a8e (§5.4.3).
+    pub previous_start_time: Option<String>,
+    /// Coalescing of `Update{Event}` (§5.11.3): NULL = federate immediately.
+    pub federate_after: Option<String>,
     pub timezone: String,
     pub all_day: bool,
     pub status: String,
@@ -71,6 +77,10 @@ pub struct Event {
     pub locality: Option<String>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
+    /// Incremented on every federated change (§5.4.5 activity ids).
+    pub sequence: i64,
+    pub likes_count: i64,
+    pub announces_count: i64,
     pub published: String,
     pub updated: Option<String>,
     pub deleted: Option<String>,

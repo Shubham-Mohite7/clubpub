@@ -32,13 +32,21 @@ pub struct NewClub<'a> {
 }
 
 /// Inserts a club actor (`kind = 'group'`). The `ap_id` is `{base_url}/v/{slug}`.
+/// `category` must be a §5.9.6 slug.
 ///
-/// Spec: §5.3 `actor`, §5.2 URL scheme
+/// Spec: §5.3 `actor`, §5.2 URL scheme, §5.9.6 Categories
 pub async fn insert_club(
     pool: &SqlitePool,
     config: &Config,
     club: &NewClub<'_>,
-) -> Result<Actor, sqlx::Error> {
+) -> Result<Actor, crate::error::Error> {
+    if let Some(category) = club.category {
+        if crate::domain::category::Category::from_slug(category).is_none() {
+            return Err(crate::error::Error::BadRequest(format!(
+                "unknown category slug {category:?} (spec §5.9.6)"
+            )));
+        }
+    }
     let ap_id = format!("{}/v/{}", config.base_url(), club.slug);
     sqlx::query_as::<_, Actor>(
         "INSERT INTO actor
@@ -65,6 +73,7 @@ pub async fn insert_club(
     .bind(&club.keys.public_key)
     .fetch_one(pool)
     .await
+    .map_err(crate::error::Error::from)
 }
 
 /// Finds an actor by slug regardless of status.
@@ -227,7 +236,7 @@ mod tests {
         let keys = keys();
         let mut club = new_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active", &keys);
         club.summary = Some("<p>Turnen</p>");
-        club.category = Some("sport");
+        club.category = Some("sports");
         club.street = Some("Musterstraße 1");
         club.postal_code = Some("66111");
         club.locality = Some("Saarbrücken");

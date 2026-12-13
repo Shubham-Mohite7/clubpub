@@ -1,0 +1,7 @@
+//! Domain layer: pure business logic (categories, text/HTML, date lines,
+//! event lifecycle) that the API (slice P7) and the federation layer call.
+//!
+//! ADR 0009: the backend is headless; these functions are the domain functions
+//! the web UI's API will use.
+
+pub mod category;

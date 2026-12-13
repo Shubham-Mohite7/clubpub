@@ -2,6 +2,7 @@
 //!
 //! Spec: §5.3 Data model, ADR 0005
 
+pub mod actors;
 pub mod models;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};

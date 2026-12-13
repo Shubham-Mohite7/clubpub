@@ -1,15 +1,26 @@
 //! Shared helpers for integration tests.
 #![allow(dead_code)]
 
+use activitypub_federation::http_signatures::Keypair;
 use axum::body::Body;
 use axum::http::{Request, Response};
 use axum::Router;
+use clubpub::db::actors::{insert_club, NewClub};
 use clubpub::{AppState, Config};
 use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub const DOMAIN: &str = "vereine.example";
+
+/// Placeholder key pair for tests (RSA key generation is slow in debug mode;
+/// `federation::actors::generate_keypair` is covered by its own unit test).
+pub fn test_keypair() -> Keypair {
+    Keypair {
+        private_key: "PRIVATE".to_owned(),
+        public_key: "PUBLIC".to_owned(),
+    }
+}
 
 /// Test instance with its own SQLite file in a temporary directory.
 pub struct TestApp {
@@ -47,20 +58,32 @@ impl TestApp {
             .await
     }
 
-    /// Inserts a club directly into the database (keys are placeholders).
+    /// Inserts a club via `db::actors::insert_club` with test defaults
+    /// (category `sport`, coordinates 49.23/7.0, placeholder keys).
     pub async fn insert_club(&self, slug: &str, name: &str, status: &str) -> i64 {
-        let ap_id = format!("https://{DOMAIN}/v/{slug}");
-        sqlx::query_scalar(
-            "INSERT INTO actor (kind, slug, ap_id, name, status, lat, lon, category, private_key_pem, public_key_pem)
-             VALUES ('group', ?, ?, ?, ?, 49.23, 7.0, 'sport', 'PRIVATE', 'PUBLIC') RETURNING id",
-        )
-        .bind(slug)
-        .bind(ap_id)
-        .bind(name)
-        .bind(status)
-        .fetch_one(&self.state.db)
-        .await
-        .expect("insert club")
+        let keys = test_keypair();
+        let club = NewClub {
+            slug,
+            name,
+            status,
+            summary: None,
+            category: Some("sport"),
+            street: None,
+            postal_code: None,
+            locality: None,
+            lat: Some(49.23),
+            lon: Some(7.0),
+            keys: &keys,
+        };
+        self.insert_club_full(&club).await
+    }
+
+    /// Inserts a club via `db::actors::insert_club` with the given fields.
+    pub async fn insert_club_full(&self, club: &NewClub<'_>) -> i64 {
+        insert_club(&self.state.db, &self.state.config, club)
+            .await
+            .expect("insert club")
+            .id
     }
 
     /// Inserts an event directly into the database.

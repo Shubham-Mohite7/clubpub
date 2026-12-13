@@ -69,15 +69,11 @@ async fn html_and_static_paths_return_404() {
 #[tokio::test]
 async fn stubs_return_501() {
     let app = common::app().await;
-    // An active club exists, so the feed routes reach their stubs; for
-    // non-active clubs the §5.2 status table answers 404 first. The outbox
-    // is implemented now (§5.4.5) and answers 200 for an active club.
+    // An active club exists; all feed/map routes are implemented now (§5.9).
+    // For non-active clubs the §5.2 status table answers 404 first
+    // (tests/federation.rs).
     app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
-    for uri in ["/v/tv-musterdorf.rss", "/termine.rss"] {
-        let response = app.get(uri).await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
-    }
 
     // /e/{uuid}, /n/{uuid} and /v/{slug}/outbox are implemented now: unknown
     // uuid → 404 (§5.2 status table); the outbox of the active club → 200.
@@ -87,8 +83,14 @@ async fn stubs_return_501() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = app.get("/v/tv-musterdorf/outbox").await;
     assert_eq!(response.status(), StatusCode::OK);
-    // /karte.geojson (§5.9.3) and the iCal feeds (§5.9.4) are implemented now.
-    for uri in ["/karte.geojson", "/termine.ics", "/v/tv-musterdorf.ics"] {
+    // Map and all feeds (§5.9) are implemented now: 200 for everyone.
+    for uri in [
+        "/karte.geojson",
+        "/termine.ics",
+        "/v/tv-musterdorf.ics",
+        "/termine.rss",
+        "/v/tv-musterdorf.rss",
+    ] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }

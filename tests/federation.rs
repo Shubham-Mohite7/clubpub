@@ -655,13 +655,7 @@ async fn club_feeds_answer_404_for_non_active_clubs() {
             let uri = format!("/v/{slug}{suffix}");
             let response = app.get(&uri).await;
             if status == "active" {
-                // .ics is implemented (§5.9.4); .rss still a stub until item 5.
-                let expected = if suffix == ".ics" {
-                    StatusCode::OK
-                } else {
-                    StatusCode::NOT_IMPLEMENTED
-                };
-                assert_eq!(response.status(), expected, "{uri}");
+                assert_eq!(response.status(), StatusCode::OK, "{uri}");
             } else {
                 assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
             }
@@ -3695,5 +3689,282 @@ async fn ical_long_description_folds_on_utf8_boundaries() {
     assert!(
         unfolded.contains(&expected),
         "unfolded DESCRIPTION matches the escaped source"
+    );
+}
+
+/// Spec: §5.9.5, §5.9.1 – `/termine.rss` and `/v/{slug}.rss`: RSS 2.0 that
+/// parses with a real parser (test dev-dependency `rss`, ADR 0016); events
+/// and notes newest `published` first; cancelled/deleted omitted; no date
+/// window by default (`from`/`to` filter events only when given); notes
+/// filtered by the club's category/place; item fields (guid
+/// isPermaLink="false" = object id, link = web UI URL, RFC 822 pubDate,
+/// event title `12.06.2027 – Name` in the event's timezone, note title =
+/// first 80 chars, escaped description, German category label); channel
+/// fields (title, link, description, language de, lastBuildDate,
+/// atom:link rel=self, ttl 60); Cache-Control, ETag/304, Last-Modified.
+#[tokio::test]
+async fn rss_feeds_parse_ordering_items_and_channel() {
+    let app = common::app().await;
+    let club = app
+        .insert_club_full(&clubpub::db::actors::NewClub {
+            slug: "tv-musterdorf",
+            name: "TV Musterdorf",
+            status: "active",
+            summary: Some("Turnen & Handball <gern>"),
+            category: Some("sports"),
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: None,
+            postal_code: Some("66123"),
+            locality: Some("Musterdorf"),
+            lat: None,
+            lon: None,
+            keys: &common::test_keypair(),
+        })
+        .await;
+    let soon = (chrono::Utc::now() + chrono::Duration::days(30))
+        .format("%Y-%m-%dT10:00:00Z")
+        .to_string();
+    // Event with special chars in name/content.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-ev",
+            name: "Sommerfest & Umzug <2027>",
+            start: &soon,
+            end: None,
+            status: "scheduled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    sqlx::query("UPDATE event SET content = 'Alle sind eingeladen! <b>fett</b> & mehr', published = '2027-05-01T10:00:00Z' WHERE uuid = 'uuid-ev'")
+        .execute(&app.state.db).await.unwrap();
+    // Cancelled event: omitted.
+    insert_event_full(
+        &app,
+        club,
+        EvFull {
+            uuid: "uuid-cancelled",
+            name: "Abgesagt",
+            start: &soon,
+            end: None,
+            status: "cancelled",
+            category: None,
+            lat: None,
+            lon: None,
+            locality: None,
+        },
+    )
+    .await;
+    // Note with older published.
+    insert_note_raw(&app, club, "uuid-note", None).await;
+    sqlx::query("UPDATE note SET published = '2027-04-01T10:00:00Z' WHERE uuid = 'uuid-note'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    for uri in ["/termine.rss", "/v/tv-musterdorf.rss"] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/rss+xml; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=300"
+        );
+        assert!(response.headers().get(header::LAST_MODIFIED).is_some());
+        let body = common::body_string(response).await;
+        // Escaping in the raw XML.
+        assert!(
+            body.contains("Sommerfest &amp; Umzug &lt;2027&gt;"),
+            "{uri}"
+        );
+        assert!(body.contains("&lt;b&gt;fett&lt;/b&gt; &amp; mehr"));
+        // Parses as RSS.
+        let channel = rss::Channel::read_from(body.as_bytes()).expect("parses as RSS");
+        assert_eq!(
+            channel.title(),
+            if uri == "/termine.rss" {
+                "Vereine im Saarland"
+            } else {
+                "TV Musterdorf"
+            }
+        );
+        assert_eq!(channel.language(), Some("de"));
+        assert_eq!(channel.ttl(), Some("60"));
+        assert!(channel
+            .last_build_date()
+            .map(|d: &str| d.len() >= 20)
+            .unwrap_or(false));
+        let atom_ns = channel.namespaces().get("atom").expect("atom namespace");
+        assert_eq!(atom_ns, "http://www.w3.org/2005/Atom");
+        // atom:link rel=self — the rss crate exposes it via extensions.
+        let links = channel
+            .extensions()
+            .get("atom")
+            .and_then(|m| m.get("link"))
+            .expect("atom:link");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].attrs.get("rel").map(|s| s.as_str()), Some("self"));
+        assert!(links[0]
+            .attrs
+            .get("href")
+            .unwrap()
+            .contains(uri.split('?').next().unwrap()));
+        // Items: note older than event → event first.
+        let items = channel.items();
+        assert_eq!(items.len(), 2, "{uri}: cancelled omitted");
+        assert_eq!(
+            items[0].title().unwrap(),
+            format!("{} – Sommerfest & Umzug <2027>", {
+                let soon_local = chrono::DateTime::parse_from_rfc3339(&soon)
+                    .unwrap()
+                    .with_timezone(&chrono_tz::Europe::Berlin);
+                soon_local.format("%d.%m.%Y").to_string()
+            }),
+            "event title with date in event timezone"
+        );
+        assert_eq!(
+            items[0].link().unwrap(),
+            "https://vereine.example/termin/uuid-ev"
+        );
+        let guid = items[0].guid().unwrap();
+        assert_eq!(guid.value(), "https://vereine.example/e/uuid-ev");
+        assert!(!guid.is_permalink());
+        assert_eq!(
+            items[0].pub_date().unwrap(),
+            "Sat, 01 May 2027 10:00:00 GMT"
+        );
+        assert!(
+            items[0]
+                .description()
+                .unwrap()
+                .contains("<b>fett</b> & mehr"),
+            "description unescaped by parser"
+        );
+        assert_eq!(items[0].categories().first().unwrap().name(), "Sport");
+        // Note item: title = first 80 chars of content.
+        assert_eq!(
+            items[1].guid().unwrap().value(),
+            "https://vereine.example/n/uuid-note"
+        );
+        assert_eq!(
+            items[1].link().unwrap(),
+            "https://vereine.example/mitteilung/uuid-note"
+        );
+        assert!(items[1].title().unwrap().starts_with("Hallo Welt"));
+    }
+
+    // 304 on a matching If-None-Match.
+    let response = app.get("/termine.rss").await;
+    let etag = response.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let response = app
+        .request(
+            Request::get("/termine.rss")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    // limit (max 100).
+    let response = app.get("/termine.rss?limit=1").await;
+    let body = common::body_string(response).await;
+    assert_eq!(
+        rss::Channel::read_from(body.as_bytes())
+            .unwrap()
+            .items()
+            .len(),
+        1
+    );
+
+    // from/to filter events only when given; notes stay.
+    let from = (chrono::Utc::now() + chrono::Duration::days(10))
+        .format("%Y-%m-%d")
+        .to_string();
+    let to = (chrono::Utc::now() + chrono::Duration::days(40))
+        .format("%Y-%m-%d")
+        .to_string();
+    let response = app.get(&format!("/termine.rss?from={from}&to={to}")).await;
+    let body = common::body_string(response).await;
+    let channel = rss::Channel::read_from(body.as_bytes()).unwrap();
+    assert_eq!(
+        channel.items().len(),
+        2,
+        "event in window + note (notes ignore dates)"
+    );
+    // Window excluding the event: only the note remains.
+    let from2 = (chrono::Utc::now() + chrono::Duration::days(100))
+        .format("%Y-%m-%d")
+        .to_string();
+    let to2 = (chrono::Utc::now() + chrono::Duration::days(110))
+        .format("%Y-%m-%d")
+        .to_string();
+    let response = app
+        .get(&format!("/termine.rss?from={from2}&to={to2}"))
+        .await;
+    let body = common::body_string(response).await;
+    let channel = rss::Channel::read_from(body.as_bytes()).unwrap();
+    assert_eq!(channel.items().len(), 1, "only the note");
+    assert!(channel.items()[0].guid().unwrap().value().contains("/n/"));
+
+    // category filter (club's category for the note, effective for the event).
+    let response = app.get("/termine.rss?category=music").await;
+    let body = common::body_string(response).await;
+    assert_eq!(
+        rss::Channel::read_from(body.as_bytes())
+            .unwrap()
+            .items()
+            .len(),
+        0
+    );
+    let response = app.get("/termine.rss?category=sports").await;
+    let body = common::body_string(response).await;
+    assert_eq!(
+        rss::Channel::read_from(body.as_bytes())
+            .unwrap()
+            .items()
+            .len(),
+        2
+    );
+    // place filter via the club.
+    let response = app.get("/termine.rss?place=66123").await;
+    let body = common::body_string(response).await;
+    assert_eq!(
+        rss::Channel::read_from(body.as_bytes())
+            .unwrap()
+            .items()
+            .len(),
+        2
+    );
+    let response = app.get("/termine.rss?place=nowhere").await;
+    let body = common::body_string(response).await;
+    assert_eq!(
+        rss::Channel::read_from(body.as_bytes())
+            .unwrap()
+            .items()
+            .len(),
+        0
+    );
+
+    // 400 on a bad parameter.
+    assert_eq!(
+        app.get("/termine.rss?to=2027-01-01&from=2027-06-01")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
     );
 }

@@ -58,10 +58,27 @@ async fn ac01_mastodon_finds_club_via_webfinger_and_fetches_actor() {
     assert_eq!(response.status(), StatusCode::OK);
     let group = common::body_json(response).await;
     assert_eq!(group["type"], "Group");
+    assert_eq!(group["id"], "https://vereine.example/v/tv-musterdorf");
+    // §5.4.1: url (web UI), webfinger (FEP-2c59), published, follow flags.
+    assert_eq!(group["url"], "https://vereine.example/verein/tv-musterdorf");
     assert_eq!(group["preferredUsername"], "tv-musterdorf");
+    assert_eq!(group["webfinger"], "tv-musterdorf@vereine.example");
+    assert!(group["published"].is_string(), "published = created_at");
+    assert_eq!(group["manuallyApprovesFollowers"], false);
+    assert_eq!(group["discoverable"], true);
+    assert_eq!(group["indexable"], true);
+    assert_eq!(group["openness"], "invite_only");
+    assert_eq!(
+        group["following"],
+        "https://vereine.example/v/tv-musterdorf/following"
+    );
     assert_eq!(
         group["endpoints"]["sharedInbox"],
         "https://vereine.example/inbox"
+    );
+    assert_eq!(
+        group["publicKey"]["id"],
+        "https://vereine.example/v/tv-musterdorf#main-key"
     );
     assert!(group["publicKey"]["publicKeyPem"].is_string());
 }

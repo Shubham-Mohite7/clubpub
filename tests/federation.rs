@@ -102,18 +102,42 @@ async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
         response.headers()[header::CONTENT_TYPE],
         "application/activity+json"
     );
-    let group = common::body_json(response).await;
+    let body = common::body_string(response).await;
+    let group: serde_json::Value = serde_json::from_str(&body).expect("JSON");
     assert_eq!(
         group["@context"],
         serde_json::json!([
             "https://www.w3.org/ns/activitystreams",
-            "https://w3id.org/security/v1"
+            "https://w3id.org/security/v1",
+            {
+                "schema": "http://schema.org#",
+                "PropertyValue": "schema:PropertyValue",
+                "value": "schema:value",
+                "toot": "http://joinmastodon.org/ns#",
+                "discoverable": "toot:discoverable",
+                "indexable": "toot:indexable",
+                "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+                "mz": "https://mobilizon.org/ns#",
+                "openness": "mz:openness"
+            }
         ])
     );
     assert_eq!(group["type"], "Group");
     assert_eq!(group["id"], format!("https://{DOMAIN}/v/tv-musterdorf"));
+    // §5.4: url is the web UI page ([web] club template), same host as id.
+    assert_eq!(
+        group["url"],
+        format!("https://{DOMAIN}/verein/tv-musterdorf")
+    );
     assert_eq!(group["preferredUsername"], "tv-musterdorf");
+    // FEP-2c59
+    assert_eq!(group["webfinger"], format!("tv-musterdorf@{DOMAIN}"));
     assert_eq!(group["name"], "TV Musterdorf 1890 e.V.");
+    assert!(group["published"].is_string(), "published = created_at");
+    assert_eq!(group["manuallyApprovesFollowers"], false);
+    assert_eq!(group["discoverable"], true);
+    assert_eq!(group["indexable"], true);
+    assert_eq!(group["openness"], "invite_only");
     assert_eq!(
         group["inbox"],
         format!("https://{DOMAIN}/v/tv-musterdorf/inbox")
@@ -126,6 +150,12 @@ async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
         group["followers"],
         format!("https://{DOMAIN}/v/tv-musterdorf/followers")
     );
+    assert_eq!(
+        group["following"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/following")
+    );
+    // The test club has no website/address/register: no attachment field.
+    assert!(group.get("attachment").is_none(), "empty ones omitted");
     assert_eq!(
         group["endpoints"]["sharedInbox"],
         format!("https://{DOMAIN}/inbox")
@@ -143,6 +173,101 @@ async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
     assert_eq!(group["location"]["type"], "Place");
     assert_eq!(group["location"]["latitude"], 49.23);
     assert_eq!(group["location"]["longitude"], 7.0);
+    // Coordinates are JSON floats: 7.0, never 7 (§5.4 [Conv: Mobilizon]).
+    assert!(body.contains("\"longitude\":7.0"), "float, not int: {body}");
+}
+
+/// Spec: §5.4.1 – the Group `attachment` PropertyValues for website, address
+/// and register, exactly like the spec example; values are escaped.
+#[tokio::test]
+async fn group_object_attachment_property_values() {
+    let app = common::app().await;
+    let keys = common::test_keypair();
+    app.insert_club_full(&clubpub::db::actors::NewClub {
+        slug: "tv-musterdorf",
+        name: "TV Musterdorf 1890 e.V.",
+        status: "active",
+        summary: Some("<p>Turnen, Handball, Kinderturnen</p>"),
+        category: Some("sports"),
+        legal_form: Some("ev"),
+        register_nr: Some("VR 1234"),
+        register_court: Some("AG Saarbrücken"),
+        website: Some("https://tv-musterdorf.example"),
+        street: Some("Hauptstraße 5"),
+        postal_code: Some("66123"),
+        locality: Some("Musterdorf"),
+        lat: Some(49.23),
+        lon: Some(7.0),
+        keys: &keys,
+    })
+    .await;
+
+    let response = app
+        .request(
+            axum::http::Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let group = common::body_json(response).await;
+    assert_eq!(
+        group["attachment"],
+        serde_json::json!([
+            {
+                "type": "PropertyValue",
+                "name": "Webseite",
+                "value": "<a href=\"https://tv-musterdorf.example\" rel=\"nofollow noopener noreferrer\">tv-musterdorf.example</a>"
+            },
+            { "type": "PropertyValue", "name": "Ort", "value": "Hauptstraße 5, 66123 Musterdorf" },
+            { "type": "PropertyValue", "name": "Vereinsregister", "value": "VR 1234, AG Saarbrücken" }
+        ])
+    );
+    assert_eq!(group["summary"], "<p>Turnen, Handball, Kinderturnen</p>");
+    assert_eq!(group["location"]["name"], "Musterdorf");
+}
+
+/// Spec: §5.4.1 – attachment values are escaped (website link and text).
+#[tokio::test]
+async fn group_object_attachment_escapes_values() {
+    let app = common::app().await;
+    let keys = common::test_keypair();
+    app.insert_club_full(&clubpub::db::actors::NewClub {
+        slug: "evil-club",
+        name: "Evil <script> Club",
+        status: "active",
+        summary: None,
+        category: None,
+        legal_form: None,
+        register_nr: None,
+        register_court: None,
+        website: Some("https://evil.example/\"><script>alert(1)</script>"),
+        street: Some("Hauptstraße <5> & Co."),
+        postal_code: None,
+        locality: None,
+        lat: None,
+        lon: None,
+        keys: &keys,
+    })
+    .await;
+
+    let response = app
+        .request(
+            axum::http::Request::get("/v/evil-club")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let body = common::body_string(response).await;
+    let group: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    let website = &group["attachment"][0]["value"];
+    let website = website.as_str().expect("string");
+    assert!(website.contains("&quot;&gt;&lt;script&gt;"), "{website}");
+    assert!(!website.contains("<script>"), "{website}");
+    let address = group["attachment"][1]["value"].as_str().expect("string");
+    assert_eq!(address, "Hauptstraße &lt;5&gt; &amp; Co.");
 }
 
 /// Spec: §5.2 content negotiation [Spec 3.2] – the AS2 `ld+json` profile in

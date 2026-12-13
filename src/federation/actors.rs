@@ -26,29 +26,84 @@ pub fn generate_keypair() -> Result<Keypair> {
     generate_actor_keypair().map_err(Error::Federation)
 }
 
-/// AS2 representation of a club as `Group` [Spec].
+/// AS2 representation of a club as `Group` [Spec], exactly the fields of the
+/// example in spec §5.4.1. `url` is the web UI page (§5.7.2 `[web]`, same host
+/// as `id` – otherwise Mastodon drops it [Conv: Mastodon]); `publicKey` is
+/// required for HTTP Signatures [Conv].
 ///
-/// Fields follow the example in spec §5.4. `publicKey` is required for HTTP
-/// Signatures [Conv].
-///
-/// Spec: §5.4 Outgoing objects – club
+/// Spec: §5.4.1 Club (`Group`)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
     #[serde(rename = "type")]
     pub kind: GroupType,
     pub id: Url,
+    /// Web UI club page (§5.7.2 `[web] club` template).
+    pub url: Url,
     pub preferred_username: String,
+    /// `slug@domain` [FEP-2c59].
+    pub webfinger: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// `created_at` of the actor row.
+    pub published: String,
+    /// `false`: follows are accepted automatically (§5.4.1).
+    pub manually_approves_followers: bool,
+    /// From `actor.discoverable` [Conv: Mastodon].
+    pub discoverable: bool,
+    /// From `actor.discoverable` [Conv: Mastodon].
+    pub indexable: bool,
+    /// `invite_only` [Conv: Mobilizon]; other values break Mobilizon (§5.4.1).
+    pub openness: String,
     pub inbox: Url,
     pub outbox: Url,
     pub followers: Url,
+    pub following: Url,
     pub endpoints: Endpoints,
+    /// PropertyValues for website, address, register; empty ones omitted
+    /// [Conv: Mastodon].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment: Vec<PropertyValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<crate::federation::objects::Place>,
     pub public_key: PublicKey,
+}
+
+/// Profile field as AS2 `PropertyValue` [Conv: Mastodon] for the `attachment`
+/// of a Group (§5.4.1).
+///
+/// Spec: §5.4.1
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PropertyValue {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// German label, e.g. `Webseite`, `Ort`, `Vereinsregister`.
+    pub name: String,
+    /// HTML for the website link, escaped text otherwise.
+    pub value: String,
+}
+
+/// Extended `@context` of the Group object per spec §5.4.1 (AS2, security
+/// context, schema.org/toot/Mobilizon terms).
+///
+/// Spec: §5.4.1
+pub fn group_context() -> serde_json::Value {
+    serde_json::json!([
+        "https://www.w3.org/ns/activitystreams",
+        "https://w3id.org/security/v1",
+        {
+            "schema": "http://schema.org#",
+            "PropertyValue": "schema:PropertyValue",
+            "value": "schema:value",
+            "toot": "http://joinmastodon.org/ns#",
+            "discoverable": "toot:discoverable",
+            "indexable": "toot:indexable",
+            "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+            "mz": "https://mobilizon.org/ns#",
+            "openness": "mz:openness"
+        }
+    ])
 }
 
 /// `endpoints` of an actor [Spec 4.1].
@@ -99,12 +154,10 @@ pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -
         "active" => {
             if accepts_activity_json(&headers) {
                 let group = group_from_actor(&actor, &data.config)?;
-                // @context per spec §5.4: AS2 plus the security context for publicKey.
-                let context = serde_json::json!([
-                    "https://www.w3.org/ns/activitystreams",
-                    "https://w3id.org/security/v1"
-                ]);
-                crate::federation::json_response(&WithContext::new(group, context), ACTIVITY_JSON)
+                crate::federation::json_response(
+                    &WithContext::new(group, group_context()),
+                    ACTIVITY_JSON,
+                )
             } else {
                 // ADR 0009: browsers get 303 to the web UI club page
                 // ([web] club). (In axum 0.7, `Redirect::to` is 303.)
@@ -166,16 +219,18 @@ pub fn accepts_activity_json(headers: &HeaderMap) -> bool {
         || accept.contains("application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"")
 }
 
-/// Builds the AS2 `Group` object of a club actor per spec §5.4 [Spec].
-/// `location` is a `Place` only if the actor has coordinates; `publicKey`
-/// with `id` = `{ap_id}#main-key` is required for HTTP Signatures [Conv].
-/// `endpoints.sharedInbox` is `{base_url}/inbox` [Spec 7.1.3].
+/// Builds the AS2 `Group` object of a club actor per spec §5.4.1 [Spec].
+/// `location` is a `Place` only if the actor has coordinates (floats);
+/// `publicKey` with `id` = `{ap_id}#main-key` is required for HTTP Signatures
+/// [Conv]. `endpoints.sharedInbox` is `{base_url}/inbox` [Spec 7.1.3].
 ///
-/// Spec: §5.4 Outgoing objects – club, §5.2 URL scheme
+/// Spec: §5.4.1 Club (`Group`), §5.2 URL scheme
 pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result<Group> {
     let ap_id = actor_url(actor, "")?;
     let shared_inbox = Url::parse(&format!("{}/inbox", config.base_url()))
         .map_err(|err| Error::Internal(anyhow::anyhow!("invalid base_url: {err}")))?;
+    let url = Url::parse(&config.web_club_url(&actor.slug))
+        .map_err(|err| Error::Internal(anyhow::anyhow!("invalid web club url: {err}")))?;
     let summary = if actor.summary.is_empty() {
         None
     } else {
@@ -194,13 +249,22 @@ pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result
     Ok(Group {
         kind: GroupType::Group,
         id: ap_id.clone(),
+        url,
         preferred_username: actor.slug.clone(),
+        webfinger: format!("{}@{}", actor.slug, config.domain),
         name: actor.name.clone(),
         summary,
+        published: actor.created_at.clone(),
+        manually_approves_followers: false,
+        discoverable: actor.discoverable,
+        indexable: actor.discoverable,
+        openness: "invite_only".to_owned(),
         inbox: actor_url(actor, "/inbox")?,
         outbox: actor_url(actor, "/outbox")?,
         followers: actor_url(actor, "/followers")?,
+        following: actor_url(actor, "/following")?,
         endpoints: Endpoints { shared_inbox },
+        attachment: attachments(actor),
         location,
         public_key: PublicKey {
             id: format!("{ap_id}#main-key"),
@@ -208,6 +272,88 @@ pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result
             public_key_pem: actor.public_key_pem.clone(),
         },
     })
+}
+
+/// `attachment` PropertyValues of a club per spec §5.4.1: website (as `<a>`
+/// with `rel="nofollow noopener noreferrer"`), address (`Ort`) and register
+/// entry (`Vereinsregister`); empty ones are omitted. All values are escaped.
+///
+/// Spec: §5.4.1 [Conv: Mastodon]
+fn attachments(actor: &Actor) -> Vec<PropertyValue> {
+    let mut out = Vec::new();
+    if let Some(website) = &actor.website {
+        let host = Url::parse(website)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| website.clone());
+        out.push(PropertyValue {
+            kind: "PropertyValue".to_owned(),
+            name: "Webseite".to_owned(),
+            value: format!(
+                "<a href=\"{}\" rel=\"nofollow noopener noreferrer\">{}</a>",
+                escape_html(website),
+                escape_html(&host)
+            ),
+        });
+    }
+    let address = address_line(
+        actor.street.as_deref(),
+        actor.postal_code.as_deref(),
+        actor.locality.as_deref(),
+    );
+    if !address.is_empty() {
+        out.push(PropertyValue {
+            kind: "PropertyValue".to_owned(),
+            name: "Ort".to_owned(),
+            value: escape_html(&address),
+        });
+    }
+    if let Some(register_nr) = &actor.register_nr {
+        let value = match &actor.register_court {
+            Some(court) => format!("{register_nr}, {court}"),
+            None => register_nr.clone(),
+        };
+        out.push(PropertyValue {
+            kind: "PropertyValue".to_owned(),
+            name: "Vereinsregister".to_owned(),
+            value: escape_html(&value),
+        });
+    }
+    out
+}
+
+/// Address as one line: `street, postal_code locality` without empty parts
+/// (same shape as the 📍 line of §5.4.3).
+///
+/// Spec: §5.4.1, §5.4.3
+fn address_line(street: Option<&str>, postal_code: Option<&str>, locality: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(street) = street.filter(|s| !s.is_empty()) {
+        parts.push(street.to_owned());
+    }
+    let city = format!(
+        "{} {}",
+        postal_code.unwrap_or("").trim(),
+        locality.unwrap_or("").trim()
+    )
+    .trim()
+    .to_owned();
+    if !city.is_empty() {
+        parts.push(city);
+    }
+    parts.join(", ")
+}
+
+/// Escapes HTML special characters (§5.4: the server builds the HTML, all
+/// values are escaped).
+///
+/// Spec: §5.4 General rules
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 /// Parses `{ap_id}{suffix}` into a `Url` (ap_id comes from our own database).

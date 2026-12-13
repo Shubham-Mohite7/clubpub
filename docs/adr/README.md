@@ -11,6 +11,7 @@ Every ADR refers to the affected sections of `docs/spec.md`.
 | [0003](0003-license-agpl.md) | AGPL-3.0 licence and dependency compatibility | Accepted |
 | [0004](0004-own-delivery-queue.md) | Own delivery queue in SQLite | Accepted |
 | [0005](0005-sqlite-sqlx-migrations.md) | SQLite with sqlx and embedded migrations | Accepted |
-| [0006](0006-static-files-and-map.md) | Embedded static files, external tile file | Accepted |
+| [0006](0006-static-files-and-map.md) | Embedded static files, external tile file | Partly superseded by 0009 |
 | [0007](0007-protocol-conventions.md) | Marking W3C spec vs. Fediverse conventions | Accepted |
 | [0008](0008-english-as-repository-language.md) | English as repository language | Accepted |
+| [0009](0009-headless-backend-separate-web-ui.md) | Headless backend with JSON API, web UI as a separate project | Accepted |

@@ -1,6 +1,6 @@
 # 0006 – Embedded static files, external tile file
 
-- Status: Accepted
+- Status: Partly superseded by 0009 (static files and map move to the web UI project)
 - Date: 2026-12-12
 - Spec: §2.2, §5.2, §5.7
 

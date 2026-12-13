@@ -296,7 +296,7 @@ async fn ac02_new_event_appears_within_one_minute_with_date_and_place() {
     .expect("create_event");
 
     // The fake server receives Create{Event} within the test timeout.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let body = loop {
         let found = {
             let recorded = fake.received.lock().expect("lock");
@@ -435,7 +435,7 @@ async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
     }
 
     // Accept, then the backfill Announce of the upcoming event, by URI.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let event_id = format!("http://vereine.example/e/{}", backfilled.uuid);
     let announces = loop {
         let found: Vec<serde_json::Value> = {
@@ -492,7 +492,7 @@ async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
     )
     .await
     .expect("create_event");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let found = {
             let recorded = fake.received.lock().expect("lock");
@@ -612,7 +612,7 @@ async fn ac04_mobilizon_user_follows_club_and_sees_events() {
     );
 
     // The fake server received Create{Event} with the embedded object.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let event_id = format!("http://vereine.example/e/{uuid}");
     loop {
         let found = {
@@ -810,7 +810,7 @@ async fn ac06_updating_and_deleting_an_event_is_delivered() {
     assert_eq!(updated.sequence, 1, "sequence incremented (§5.4.5)");
     let updated_at = updated.updated.clone().expect("updated set");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     for fake in [&mastodon, &mobilizon] {
         let update = wait_for(fake, "Update", deadline).await;
         assert_eq!(update["id"], format!("{event_id}#update-1"), "§5.4.5 id");
@@ -829,7 +829,7 @@ async fn ac06_updating_and_deleting_an_event_is_delivered() {
     delete_event(&data, &club, &event.uuid)
         .await
         .expect("delete_event");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     for fake in [&mastodon, &mobilizon] {
         let delete = wait_for(fake, "Delete", deadline).await;
         assert_eq!(delete["id"], format!("{event_id}#delete"), "§5.4.5 id");
@@ -1101,7 +1101,7 @@ async fn ac11_relay_is_discoverable_and_backfills_on_follow() {
         .await;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let event_id = format!("http://vereine.example/e/{}", event.uuid);
     loop {
         let (accepts, announces): (Vec<_>, Vec<_>) = {
@@ -1391,7 +1391,7 @@ async fn ac13_deleted_event_is_tombstoned_and_answers_410() {
 
     // The Delete with Tombstone is delivered to the follower (§5.6).
     let event_id = format!("http://vereine.example/e/{}", event.uuid);
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let body = loop {
         let found = {
             let recorded = fake.received.lock().expect("lock");

@@ -613,13 +613,13 @@ async fn ac30_startup_backup_and_domain_guard() {
             "backups dir 0700, got {dir_mode:o}"
         );
     }
-    // Migration 2 is applied now, the instance row exists.
+    // All migrations are applied now, the instance row exists.
     let versions: Vec<(i64,)> =
         sqlx::query_as("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 2);
+    assert_eq!(versions.len(), 3);
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await

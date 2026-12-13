@@ -84,6 +84,10 @@ pub struct Follower {
     pub id: i64,
     pub local_actor_id: i64,
     pub remote_actor_id: String,
+    /// Personal inbox of the remote actor (migration 3).
+    pub inbox: Option<String>,
+    /// Shared inbox of the remote actor, if any (migration 3).
+    pub shared_inbox: Option<String>,
     pub follow_activity_id: String,
     pub created_at: String,
 }
@@ -95,11 +99,71 @@ pub struct Follower {
 pub struct DeliveryJob {
     pub id: i64,
     pub actor_id: i64,
+    /// Id of the delivered activity (migration 3), NULL for legacy rows.
+    pub activity_id: Option<String>,
     pub inbox_url: String,
+    /// Lowercased host of `inbox_url` (migration 3), NULL for legacy rows.
+    pub host: Option<String>,
     pub payload: String,
     pub attempts: i64,
     pub next_attempt_at: String,
     pub status: String,
     pub last_error: Option<String>,
     pub created_at: String,
+}
+
+/// Cached remote actor.
+///
+/// Spec: §5.3 `remote_actor`, §5.5.4 (filled when the library fetches an actor),
+/// §5.13 (purged 30 days after `last_used_at`)
+#[derive(Debug, Clone, FromRow)]
+pub struct RemoteActor {
+    /// Actor URI (primary key).
+    pub id: String,
+    pub kind: String,
+    pub preferred_username: Option<String>,
+    pub name: Option<String>,
+    pub inbox: String,
+    pub shared_inbox: Option<String>,
+    pub public_key_id: Option<String>,
+    pub public_key_pem: Option<String>,
+    pub fetched_at: String,
+    pub last_used_at: String,
+}
+
+/// Received activity id for duplicate detection.
+///
+/// Spec: §5.3 `received_activity`, §5.5.4 step 7 (kept 7 days, §5.13)
+#[derive(Debug, Clone, FromRow)]
+pub struct ReceivedActivity {
+    pub activity_id: String,
+    pub received_at: String,
+}
+
+/// Entry in the persistent inbound queue.
+///
+/// Spec: §5.3 `inbox_queue`, §5.5.4 step 8, ADR 0010 (kept 7 days, §5.13)
+#[derive(Debug, Clone, FromRow)]
+pub struct InboxQueueItem {
+    pub id: i64,
+    pub activity_json: String,
+    /// Target club, NULL = shared inbox.
+    pub target_actor_id: Option<i64>,
+    pub received_at: String,
+    pub attempts: i64,
+    pub next_attempt_at: String,
+    pub status: String,
+    pub last_error: Option<String>,
+}
+
+/// Blocked domain.
+///
+/// Spec: §5.3 `domain_block`, §5.11.5
+#[derive(Debug, Clone, FromRow)]
+pub struct DomainBlock {
+    pub domain: String,
+    pub reason: Option<String>,
+    pub public_note: Option<String>,
+    pub created_at: String,
+    pub created_by: Option<String>,
 }

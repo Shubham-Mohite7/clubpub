@@ -66,7 +66,17 @@ mod tests {
         let tables: Vec<_> = tables.into_iter().map(|(n,)| n).collect();
         assert_eq!(
             tables,
-            ["actor", "delivery_job", "event", "follower", "instance"]
+            [
+                "actor",
+                "delivery_job",
+                "domain_block",
+                "event",
+                "follower",
+                "inbox_queue",
+                "instance",
+                "received_activity",
+                "remote_actor"
+            ]
         );
 
         let (mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
@@ -179,6 +189,191 @@ mod tests {
         assert_eq!(default.as_deref(), Some("'Europe/Berlin'"));
 
         // Foreign keys still work after the rebuild.
+        let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(fk.is_empty(), "foreign key violations: {fk:?}");
+    }
+
+    /// Spec: §5.3 revision 3 – migration 3 adds the receive pipeline tables
+    /// (`remote_actor`, `received_activity`, `inbox_queue`, `domain_block`),
+    /// `follower.inbox`/`shared_inbox` plus the `follower(remote_actor_id)`
+    /// index, and `delivery_job.activity_id`/`host`, without losing rows.
+    #[tokio::test]
+    async fn migration3_receive_pipeline_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        // One single connection throughout (see migration 2 test).
+        let mut conn = pool.acquire().await.unwrap();
+
+        // Apply only migrations 1 and 2, then insert rows into the old schema.
+        migrator.run_to(20261213000000, &mut *conn).await.unwrap();
+        sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem)
+             VALUES ('group', 'tv-musterdorf', 'https://vereine.example/v/tv-musterdorf', 'TV Musterdorf', 'active', 'PRIVATE', 'PUBLIC')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let (actor_id,): (i64,) =
+            sqlx::query_as("SELECT id FROM actor WHERE slug = 'tv-musterdorf'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO follower (local_actor_id, remote_actor_id, follow_activity_id)
+             VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/follows/1')",
+        )
+        .bind(actor_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO delivery_job (actor_id, inbox_url, payload)
+             VALUES (?, 'https://mastodon.example/users/alice/inbox', '{}')",
+        )
+        .bind(actor_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // Apply migration 3.
+        migrator.run(&mut *conn).await.unwrap();
+
+        // New tables exist.
+        let tables: Vec<(String,)> = sqlx::query_as(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite%' ORDER BY name",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        let tables: Vec<_> = tables.into_iter().map(|(n,)| n).collect();
+        assert_eq!(
+            tables,
+            [
+                "actor",
+                "delivery_job",
+                "domain_block",
+                "event",
+                "follower",
+                "inbox_queue",
+                "instance",
+                "received_activity",
+                "remote_actor"
+            ]
+        );
+
+        // follower gained inbox/shared_inbox; old row kept, columns NULL.
+        let cols: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('follower') ORDER BY cid")
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        let cols: Vec<_> = cols.into_iter().map(|(c,)| c).collect();
+        assert_eq!(
+            cols,
+            [
+                "id",
+                "local_actor_id",
+                "remote_actor_id",
+                "follow_activity_id",
+                "created_at",
+                "inbox",
+                "shared_inbox"
+            ]
+        );
+        let follower = sqlx::query_as::<_, crate::db::models::Follower>(
+            "SELECT * FROM follower WHERE remote_actor_id = 'https://mastodon.example/users/alice'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(follower.local_actor_id, actor_id);
+        assert_eq!(follower.inbox, None);
+        assert_eq!(follower.shared_inbox, None);
+
+        // delivery_job gained activity_id/host; old row kept.
+        let job = sqlx::query_as::<_, crate::db::models::DeliveryJob>(
+            "SELECT * FROM delivery_job WHERE inbox_url = 'https://mastodon.example/users/alice/inbox'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(job.activity_id, None);
+        assert_eq!(job.host, None);
+
+        // Indexes of §5.3.
+        let indexes: Vec<(String,)> = sqlx::query_as(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('follower_remote_actor_idx', 'inbox_queue_due_idx') ORDER BY name",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            indexes.into_iter().map(|(n,)| n).collect::<Vec<_>>(),
+            ["follower_remote_actor_idx", "inbox_queue_due_idx"]
+        );
+
+        // inbox_queue: CHECK on status, FK on target_actor_id, NULL = shared.
+        sqlx::query(
+            "INSERT INTO inbox_queue (activity_json, target_actor_id) VALUES ('{\"type\":\"Follow\"}', ?)",
+        )
+        .bind(actor_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO inbox_queue (activity_json) VALUES ('{\"type\":\"Follow\"}')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let bad =
+            sqlx::query("INSERT INTO inbox_queue (activity_json, status) VALUES ('{}', 'bogus')")
+                .execute(&mut *conn)
+                .await;
+        assert!(bad.is_err(), "status CHECK must reject 'bogus'");
+        let bad_fk = sqlx::query(
+            "INSERT INTO inbox_queue (activity_json, target_actor_id) VALUES ('{}', 9999)",
+        )
+        .execute(&mut *conn)
+        .await;
+        assert!(
+            bad_fk.is_err(),
+            "FK on target_actor_id must reject actor 9999"
+        );
+
+        // received_activity PK and remote_actor columns.
+        sqlx::query(
+            "INSERT INTO received_activity (activity_id) VALUES ('https://mastodon.example/follows/1')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let dup = sqlx::query(
+            "INSERT INTO received_activity (activity_id) VALUES ('https://mastodon.example/follows/1')",
+        )
+        .execute(&mut *conn)
+        .await;
+        assert!(dup.is_err(), "activity_id is the PK");
+        sqlx::query(
+            "INSERT INTO remote_actor (id, kind, inbox, public_key_pem) VALUES ('https://mastodon.example/users/alice', 'Person', 'https://mastodon.example/users/alice/inbox', 'PEM')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let remote = sqlx::query_as::<_, crate::db::models::RemoteActor>(
+            "SELECT * FROM remote_actor WHERE id = 'https://mastodon.example/users/alice'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(remote.kind, "Person");
+        assert_eq!(remote.inbox, "https://mastodon.example/users/alice/inbox");
+        assert!(remote.fetched_at.ends_with('Z'));
+        assert!(remote.last_used_at.ends_with('Z'));
+
+        // Foreign keys still work.
         let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
             .fetch_all(&mut *conn)
             .await

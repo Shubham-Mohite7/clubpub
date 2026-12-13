@@ -311,3 +311,174 @@ async fn ac10_installation_in_under_15_minutes() {
     );
     todo!("record the manual acceptance run on a fresh server (docs/)");
 }
+
+/// AC-11: The relay is discoverable via NodeInfo (FEP-2677) and WebFinger; a relay Follow gets Accept and one Announce per upcoming event.
+///
+/// Spec: §5.8 AC-11, §5.2, §5.5.3
+#[tokio::test]
+#[ignore = "spec §5.8 AC-11 – F-09 relay not built yet"]
+async fn ac11_relay_is_discoverable_and_backfills_on_follow() {
+    todo!("write together with the feature (spec §5.2, §5.5.3)");
+}
+
+/// AC-12: Every outgoing Event passes the §5.4.3 validator (enums, name, endTime, Public in to, floats, summary).
+///
+/// Spec: §5.8 AC-12, §5.4.3
+#[tokio::test]
+#[ignore = "spec §5.8 AC-12 – F-02 event object not built yet"]
+async fn ac12_outgoing_event_matches_mobilizon_and_mastodon_rules() {
+    todo!("write together with the feature (spec §5.4.3)");
+}
+
+/// AC-13: Deleting an event delivers Delete with Tombstone; GET /e/{uuid} answers 410.
+///
+/// Spec: §5.8 AC-13, §5.2, §5.6
+#[tokio::test]
+#[ignore = "spec §5.8 AC-13 – F-02 deletion not built yet"]
+async fn ac13_deleted_event_is_tombstoned_and_answers_410() {
+    todo!("write together with the feature (spec §5.2, §5.6)");
+}
+
+/// AC-14: Receive pipeline: 413, 401 on Date skew, 403 for blocked domains, duplicates once, unknown self-Delete 202.
+///
+/// Spec: §5.8 AC-14, §5.5.4
+#[tokio::test]
+#[ignore = "spec §5.8 AC-14 – receive pipeline not built yet"]
+async fn ac14_receive_pipeline_limits_and_duplicates() {
+    todo!("write together with the feature (spec §5.5.4)");
+}
+
+/// AC-15: Delivery retries 5xx per schedule, ends on 4xx, defers degraded hosts, releases on success.
+///
+/// Spec: §5.8 AC-15, §5.6
+#[tokio::test]
+#[ignore = "spec §5.8 AC-15 – delivery worker not built yet"]
+async fn ac15_delivery_retries_and_host_health() {
+    todo!("write together with the feature (spec §5.6)");
+}
+
+/// AC-16: Like, Announce and Undo change counters exactly once per remote actor.
+///
+/// Spec: §5.8 AC-16, §5.5.1
+#[tokio::test]
+#[ignore = "spec §5.8 AC-16 – F-06 reactions not built yet"]
+async fn ac16_likes_and_announces_are_counted_once() {
+    todo!("write together with the feature (spec §5.5.1)");
+}
+
+/// AC-17: /api/v1/openapi.json is valid OpenAPI 3.1 and lists exactly the implemented routes.
+///
+/// Spec: §5.8 AC-17, §5.10.1
+#[tokio::test]
+#[ignore = "spec §5.8 AC-17 – F-10 API not built yet"]
+async fn ac17_openapi_document_lists_implemented_routes() {
+    todo!("write together with the feature (spec §5.10.1)");
+}
+
+/// AC-18: Browser requests to /v, /e, /n get 303 to the configured web UI URL.
+///
+/// Spec: §5.8 AC-18, §5.2
+#[tokio::test]
+#[ignore = "spec §5.8 AC-18 – ADR 0009 redirect not built yet"]
+async fn ac18_browser_requests_are_redirected_to_web_ui() {
+    todo!("write together with the feature (spec §5.2)");
+}
+
+/// AC-19: Registration creates an invisible pending club; verification notifies the admin; approval activates; rejection sets rejected.
+///
+/// Spec: §5.8 AC-19, §5.11.1
+#[tokio::test]
+#[ignore = "spec §5.8 AC-19 – F-07 registration not built yet"]
+async fn ac19_registration_and_approval_flow() {
+    todo!("write together with the feature (spec §5.11.1)");
+}
+
+/// AC-20: Argon2id PHC hashes, password policy, uniform login failures, 429 after 5 failures.
+///
+/// Spec: §5.8 AC-20, §5.11.2
+#[tokio::test]
+#[ignore = "spec §5.8 AC-20 – F-07 accounts not built yet"]
+async fn ac20_passwords_and_login_rate_limit() {
+    todo!("write together with the feature (spec §5.11.2)");
+}
+
+/// AC-21: __Host-session cookie flags; new on login; invalid after logout, expiry, password change.
+///
+/// Spec: §5.8 AC-21, §5.11.2
+#[tokio::test]
+#[ignore = "spec §5.8 AC-21 – F-07 sessions not built yet"]
+async fn ac21_session_cookie_lifecycle() {
+    todo!("write together with the feature (spec §5.11.2)");
+}
+
+/// AC-22: Non-JSON or foreign-Origin state-changing API requests get 403.
+///
+/// Spec: §5.8 AC-22, §5.10.2
+#[tokio::test]
+#[ignore = "spec §5.8 AC-22 – F-10 CSRF not built yet"]
+async fn ac22_csrf_protection_on_state_changing_requests() {
+    todo!("write together with the feature (spec §5.10.2)");
+}
+
+/// AC-23: Clubs cannot access other clubs' objects (404); club on admin 403; anonymous 401.
+///
+/// Spec: §5.8 AC-23, §5.10.3
+#[tokio::test]
+#[ignore = "spec §5.8 AC-23 – F-10 authorization not built yet"]
+async fn ac23_clubs_are_isolated_and_roles_enforced() {
+    todo!("write together with the feature (spec §5.10.3)");
+}
+
+/// AC-24: Create, edit, cancel, delete via the API produce the activities of §5.11.3.
+///
+/// Spec: §5.8 AC-24, §5.11.3
+#[tokio::test]
+#[ignore = "spec §5.8 AC-24 – F-02 lifecycle not built yet"]
+async fn ac24_event_lifecycle_via_api_federates_correctly() {
+    todo!("write together with the feature (spec §5.11.3)");
+}
+
+/// AC-25: Scripts and handlers are removed from club, event, note and inbox content; limits enforced.
+///
+/// Spec: §5.8 AC-25, §5.11.4
+#[tokio::test]
+#[ignore = "spec §5.8 AC-25 – content sanitizing not built yet"]
+async fn ac25_content_is_sanitized_and_limited() {
+    todo!("write together with the feature (spec §5.11.4)");
+}
+
+/// AC-26: A suspended club answers 410, is hidden, gets no deliveries, federates nothing; unsuspend restores.
+///
+/// Spec: §5.8 AC-26, §5.11.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-26 – F-08 suspension not built yet"]
+async fn ac26_suspended_club_is_hidden_and_not_federated() {
+    todo!("write together with the feature (spec §5.11.5)");
+}
+
+/// AC-27: Deleting a club sends Delete{Group}, purges data, keeps the slug reserved.
+///
+/// Spec: §5.8 AC-27, §5.11.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-27 – F-08 club deletion not built yet"]
+async fn ac27_deleted_club_sends_delete_group_and_reserves_slug() {
+    todo!("write together with the feature (spec §5.11.5)");
+}
+
+/// AC-28: A domain block rejects inbound, stops deliveries, removes followers; admin actions are audited.
+///
+/// Spec: §5.8 AC-28, §5.11.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-28 – F-08 domain blocks not built yet"]
+async fn ac28_domain_block_and_audit_log() {
+    todo!("write together with the feature (spec §5.11.5)");
+}
+
+/// AC-29: Visitor reports are stored without IP; incoming Flag creates a federation report.
+///
+/// Spec: §5.8 AC-29, §5.11.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-29 – F-08 reports not built yet"]
+async fn ac29_reports_from_visitors_and_flags() {
+    todo!("write together with the feature (spec §5.11.5)");
+}

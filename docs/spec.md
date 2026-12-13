@@ -48,6 +48,10 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.10.5, §5.10.6 | **Revision 3:** API resources and payloads (club, event, note, inbox item, account, report, admin views), input formats for local times and all-day events, JSON Merge Patch for `PATCH`, catalogue of error codes. |
 | 2026-12-13 | §5.3, §5.7.2 | Configuration is the only source of instance settings; the `instance` row mirrors it at startup and guards against a changed `domain`. Text fields store the plain-text source; HTML is generated on output. `[instance]` gains `description` and `bbox`. |
 | 2026-12-13 | §5.11.6 | Locations: no geocoding service; coordinates come from the club (map click or input) and must lie inside `bbox`; events fall back to the club location. |
+| 2026-12-13 | §5.11.7 | Mails: list of triggers, recipients and German texts. |
+| 2026-12-13 | §5.7.5 | Releases, upgrades with automatic pre-migration backup, restore procedure, backups contain private keys. |
+| 2026-12-13 | §5.8.1, §0.3 | Interoperability test protocol; Q-08 approach decided (staging instance with public domain plus a manual protocol per release). AC-30 and AC-31 added. |
+| 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
 
@@ -69,9 +73,11 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
   by a lawyer.
 - **Q-07 Category list.** The list in §5.9.6 is a proposal; check it with a
   few Saarland clubs before the first release.
-- **Q-08 Interoperability test environment.** Open. AC-01 to AC-06 need a
-  real Mastodon (≥ 4.5) and Mobilizon (≥ 5.3); containers in CI or a manual
-  test protocol (§5.8).
+- **Q-08 Interoperability test environment.** *Approach decided 2026-12-13:*
+  automated tests with fake servers in CI, plus a manual protocol (§5.8.1) per
+  release against a staging instance on a public domain, a real Mastodon
+  (≥ 4.5) and a self-hosted Mobilizon (≥ 5.3). Still open: who provides the
+  staging domain and the Mobilizon instance.
 - **Q-09 Third-party UIs on other origins.** Phase 2: bearer tokens and CORS
   for the API (§5.10.2). In the MVP the API is same-origin only.
 
@@ -263,7 +269,7 @@ a later migration.
 |---|---|---|
 | `instance` | id (always 1), domain, name, description, default_timezone (default `Europe/Berlin`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
 | `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`ev`, `nev`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
-| `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
+| `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, previous_start_time, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
 | `note` | uuid, actor_id, content, published, updated, deleted, likes_count, announces_count | new |
 | `follower` | id, local_actor_id (club or relay), remote_actor_id (URI), inbox, shared_inbox, follow_activity_id, created_at; unique (local_actor_id, remote_actor_id) | 1 (+ columns new) |
 | `delivery_job` | id, actor_id (signing actor), inbox_url, payload, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error, created_at | 1 |
@@ -276,7 +282,7 @@ a later migration.
 | `account` | id, actor_id (unique; NULL for admins), email (unique, lowercase), pw_hash (Argon2id PHC string), is_admin, email_verified_at, declaration (verbatim text), declaration_version, declared_at, failed_logins, locked_until, created_at, last_login_at | new |
 | `session` | id_hash (PK, SHA-256 of the cookie value), account_id, created_at, last_seen_at, expires_at | new |
 | `token` | hash (PK), account_id, purpose (`verify_email`, `reset_password`), expires_at, used_at | new |
-| `pending_mail` | id, to_address, subject, body, created_at – only without SMTP (§5.11.1), purged after 7 days | new |
+| `pending_mail` | id, to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
 | `report` | id, source (`visitor`, `club`, `federation`), reporter (remote actor URI or account id, NULL for visitors), contact_email, target_type (`club`, `event`, `note`, `remote_object`), target_ref, reason (`spam`, `illegal`, `not_a_club`, `other`), comment, activity_id (unique, NULL), status (`open`, `resolved`, `dismissed`), resolution, created_at, resolved_at, resolved_by | new |
 | `domain_block` | domain (PK), reason (internal), public_note, created_at, created_by | new |
 | `audit_log` | id, at, account_id, action, target, detail – append-only, kept 1 year | new |
@@ -493,7 +499,16 @@ Mo Di Mi Do Fr Sa So):
 
 `📍` line: `location_name, street, postal_code locality` without empty parts;
 fallback to the club address (§5.9.2). A cancelled or postponed event gets a
-first line `❌ Abgesagt` or `⏳ Verschoben` in `summary` and `content`.
+first line `❌ Abgesagt` or `⏳ Verschoben` in `summary` and `content`; a
+postponed event with `previous_start_time` reads
+`⏳ Verschoben (bisher: Sa, 12.06.2027, 14:00 Uhr)`.
+
+**Postponing [FEP-8a8e]:** when an already published event gets a new
+`start_time`, the old value is stored in `previous_start_time` (only the first
+time; later moves keep the originally announced start) and the status becomes
+`postponed` unless the club sets `scheduled` explicitly. While the status is
+`postponed`, the Event carries `previousStartTime` (local offset, like
+`startTime`). Mobilizon ignores the field; FEP-8a8e consumers show it.
 
 **Rules:**
 
@@ -800,6 +815,9 @@ event = "/termin/{uuid}"
 note = "/mitteilung/{uuid}"
 verify_email = "/registrieren/bestaetigen?token={token}"
 reset_password = "/passwort-zuruecksetzen?token={token}"
+login = "/anmelden"
+admin_club = "/admin/vereine/{id}"
+admin_reports = "/admin/meldungen"
 
 [smtp]                         # optional (§5.11.1)
 host = "..."
@@ -878,6 +896,31 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
 /etc/clubpub/config.toml`, `Restart=on-failure`, `TimeoutStopSec=20`,
 `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
 `PrivateTmp=yes`, `ReadWritePaths=/var/lib/clubpub`.
+
+#### 5.7.5 Releases, upgrades and restore
+
+- **Versions:** Semantic Versioning. The API version (`/api/v1`) is
+  independent of the binary version. Every release has a `CHANGELOG.md` entry
+  that names migrations, configuration changes and breaking API changes.
+- **Release artefacts:** static musl binaries for `x86_64` and `aarch64`, a
+  container image, and SHA-256 checksums; built by CI from a signed tag.
+- **Upgrade:** stop the service, replace the binary, start it. Migrations are
+  forward-only. If migrations are pending, the backend first writes
+  `backups/pre-migrate-{old_version}-{timestamp}.sqlite` with `VACUUM INTO`,
+  then migrates; a failed migration leaves the database unchanged
+  (transaction) and the process exits non-zero. Downgrades are not supported;
+  rolling back means restoring the pre-migration backup with the old binary.
+- **New configuration keys** always have defaults, except where a release
+  note says otherwise; unknown keys are rejected (typos surface at startup).
+- **Restore:** stop the service; move `clubpub.sqlite`, `clubpub.sqlite-wal`
+  and `clubpub.sqlite-shm` aside; copy the backup to `clubpub.sqlite`; start
+  with the binary version that wrote the backup or a newer one. Deliveries
+  and inbox items after the backup are lost; remote servers re-send failed
+  deliveries on their own.
+- **Backups are secret:** they contain the actors' private keys and password
+  hashes. Backup files are written with mode `0600`; off-site copies must be
+  encrypted. A leaked key lets others impersonate clubs until key rotation
+  (Phase 3).
 
 ### 5.8 Acceptance criteria
 
@@ -965,6 +1008,35 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
 - **AC-10** Installation on a fresh server with binary, configuration file,
   reference UI and Caddy in under 15 minutes, following `docs/install.md`
   (manual check).
+- **AC-30** Starting with pending migrations writes a pre-migration backup
+  first; starting with a changed `domain` aborts with a clear error and leaves
+  the database unchanged.
+- **AC-31** Every mail trigger of §5.11.7 produces exactly one mail (or
+  `pending_mail` row without SMTP) to the right recipient, with a working link
+  built from `[web]`, and no mail reveals whether an address is registered.
+
+#### 5.8.1 Interoperability test protocol
+
+Automated tests cannot prove AC-01 to AC-06; real servers can. Before every
+release, run this protocol against a staging instance with a public domain
+and a valid certificate, and record the result (date, versions, pass/fail,
+screenshots) in `docs/interop/YYYY-MM-DD.md`.
+
+| Step | Server | Check | AC |
+|---|---|---|---|
+| 1 | Mastodon ≥ 4.5 | Search `@club@staging`, profile shows name, fields, follower count; follow is accepted at once | AC-01 |
+| 2 | Mastodon | Create an event; within 1 min it is in the home timeline with title, date/place line and link | AC-02 |
+| 3 | Mastodon | Reply to the event; it appears in the club inbox via the API | AC-05 |
+| 4 | Mastodon | Like and boost; counters change; undo both; counters return | AC-16 |
+| 5 | Mastodon | Edit the event title; the post changes. Delete the event; the post disappears | AC-06 |
+| 6 | Mobilizon ≥ 5.3 | Admin follows the relay (instance follow by domain); follow is accepted | AC-03, AC-11 |
+| 7 | Mobilizon | Upcoming events of staging appear in search and on the home page for a logged-out visitor | AC-03 |
+| 8 | Mobilizon | A user follows a club; its events show under followed groups; no "join group" button | AC-04 |
+| 9 | Mobilizon | Edit, cancel and delete an event; Mobilizon shows the change, the cancelled state and removes the deleted one | AC-06 |
+| 10 | both | Suspend the club; nothing changes remotely; unsuspend; delete the club; the profile disappears remotely | AC-26, AC-27 |
+
+Mastodon refuses `http` and private addresses, so a local container setup
+needs public DNS and certificates; a small staging VM is simpler.
 
 ### 5.9 Feeds and map data
 
@@ -1403,7 +1475,7 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
 | Create event | insert, `status=scheduled` | `Create{Event}` to club followers; relay `Announce` |
 | Edit event | update, `updated=now`, `sequence+1` | `Update{Event}`, debounced 60 s, at most 10 per event per hour |
 | Cancel | `status=cancelled`, `sequence+1` | `Update{Event}` with `CANCELLED` |
-| Postpone | `PATCH` with new times and/or `status=postponed`, `sequence+1` | `Update{Event}` |
+| Postpone | `PATCH` with new times and/or `status=postponed`, `sequence+1`; `previous_start_time` per §5.4.3 | `Update{Event}` with `previousStartTime` |
 | Delete event | `deleted=now`, content cleared | `Delete` with `Tombstone`; `410` |
 | Create announcement | insert `note` | `Create{Note}` |
 | Delete announcement | `deleted=now` | `Delete` with `Tombstone`; `410` |
@@ -1439,6 +1511,64 @@ description 5000, announcement 500, club summary 500 characters.
   fallback applies field-group-wise: if the event has any address field, the
   whole address is the event's; likewise for coordinates.
 - `osm_ref` is reserved for Phase 2 and not exposed in the API.
+
+#### 5.11.7 Mails
+
+Plain-text mails (UTF-8), German, formal address („Sie“), sent via `[smtp]`
+or stored in `pending_mail` (§5.11.1). Sender `[smtp] from`. Links are built
+from `[web]`. Texts live in the backend (one template per mail, compiled into
+the binary); a UI cannot change them. Placeholders in `{…}`; `{instance}` is
+`[instance] name`.
+
+| ID | Trigger | Recipient | Subject |
+|---|---|---|---|
+| M-01 | Registration; email change | the (new) address | `{instance}: Bitte E-Mail-Adresse bestätigen` |
+| M-02 | Email verified for a new registration | `admin_email` | `{instance}: Neue Registrierung – {club}` |
+| M-03 | Club approved | club | `{instance}: Ihr Verein ist freigeschaltet` |
+| M-04 | Club rejected | club | `{instance}: Ihre Registrierung wurde abgelehnt` |
+| M-05 | Club suspended | club | `{instance}: Ihr Verein wurde gesperrt` |
+| M-06 | Club unsuspended | club | `{instance}: Ihre Sperre wurde aufgehoben` |
+| M-07 | Password reset requested (known address only) | account | `{instance}: Passwort zurücksetzen` |
+| M-08 | Password changed or reset | account | `{instance}: Ihr Passwort wurde geändert` |
+| M-09 | Email changed | old address | `{instance}: Ihre E-Mail-Adresse wurde geändert` |
+| M-10 | Club deleted | last address | `{instance}: Ihr Verein wurde gelöscht` |
+| M-11 | New report | `admin_email`, at most one mail per hour listing all new reports | `{instance}: Neue Meldungen ({count})` |
+
+Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
+
+- **M-01:** „Guten Tag, bitte bestätigen Sie Ihre E-Mail-Adresse für
+  {instance} mit diesem Link: {link}. Der Link ist 24 Stunden gültig. Wenn Sie
+  sich nicht registriert haben, ignorieren Sie diese E-Mail.“
+- **M-02:** „Ein neuer Verein wartet auf Freigabe: {club} ({slug}),
+  {locality}. {flags} Prüfen: {admin_link}“ (`[web] admin_club`) – `{flags}` lists warnings such as
+  „Postleitzahl außerhalb der Region“.
+- **M-03:** „Ihr Verein {club} ist jetzt freigeschaltet. Im Fediverse ist er
+  unter {handle} zu finden, im Web unter {club_url}. Anmelden: {login_link}“
+- **M-04:** „Ihre Registrierung für {club} wurde abgelehnt. Begründung:
+  {reason}. Bei Fragen antworten Sie bitte an {operator_email}.“
+- **M-05:** „Ihr Verein {club} wurde gesperrt und ist nicht mehr öffentlich
+  sichtbar. Begründung: {reason}. Bei Fragen antworten Sie bitte an
+  {operator_email}.“
+- **M-06:** „Die Sperre für {club} wurde aufgehoben. Der Verein ist wieder
+  öffentlich sichtbar.“
+- **M-07:** „Sie können Ihr Passwort mit diesem Link neu setzen: {link}. Der
+  Link ist eine Stunde gültig. Wenn Sie das nicht angefordert haben,
+  ignorieren Sie diese E-Mail; Ihr Passwort bleibt unverändert.“
+- **M-08:** „Ihr Passwort wurde am {date} geändert. Alle anderen Anmeldungen
+  wurden beendet. Waren Sie das nicht, setzen Sie Ihr Passwort sofort zurück:
+  {reset_link}, und schreiben Sie an {operator_email}.“
+- **M-09:** „Die E-Mail-Adresse Ihres Kontos wurde am {date} auf {new_email}
+  geändert. Waren Sie das nicht, schreiben Sie bitte sofort an
+  {operator_email}.“
+- **M-10:** „Ihr Verein {club} wurde am {date} gelöscht. Die Löschung wurde an
+  die Server im Fediverse gemeldet; Kopien auf fremden Servern können wir
+  nicht technisch zurückholen.“
+- **M-11:** „Es gibt {count} neue Meldungen: {list}. Bearbeiten: {admin_link}“ (`[web] admin_reports`)
+
+No mail goes out for a reset request to an unknown address, and the API
+answer is the same either way (§5.11.2). Mail sending runs asynchronously
+after the database change; a failed send is retried 3 times over 30 minutes,
+then logged (without the address) and stored in `pending_mail`.
 
 #### 5.11.5 Moderation (F-08)
 

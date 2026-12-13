@@ -139,52 +139,129 @@ pub struct Relay {
 }
 
 /// `GET /v/{slug}` – club per the status table of spec §5.2 [Spec 3.2]:
-/// AS2 `Accept` → `200` Group JSON for an active club, `410` with `Tombstone`
-/// for suspended/deleted; any other `Accept` → `303 See Other` to the web
-/// UI club URL (ADR 0009: the backend serves no HTML); unknown, pending or
-/// rejected → `404` for both. Also dispatches `GET /v/{slug}.ics` and
-/// `GET /v/{slug}.rss` to the feeds, because axum 0.7 route patterns cannot
-/// match segment suffixes.
+/// active club → `200` Group JSON (AS2 `Accept`) or `303 See Other` to the
+/// web UI club URL (browser, ADR 0009: no HTML); suspended → `403` with a
+/// JSON error, no `Tombstone` (AS2) or `303` (browser); deleted → `410`
+/// with `Tombstone` (AS2) or `303` (browser); unknown, pending or rejected →
+/// `404` for both. Feeds (`.ics`/`.rss`) answer `404` for every non-active
+/// club before reaching the feed stub. The suffix dispatch stays, because
+/// axum 0.7 route patterns cannot match segment suffixes.
 ///
-/// Spec: §5.2 URL scheme (AC-18), §5.4 Outgoing objects – club
+/// Spec: §5.2 URL scheme + status table (AC-18, AC-26 partly), §5.4.1
 pub async fn club(Path(slug): Path<String>, headers: HeaderMap, data: FedData) -> Result<Response> {
-    if let Some(slug) = slug.strip_suffix(".ics") {
-        return crate::web::routes::club_ical(slug, &data).await;
-    }
-    if let Some(slug) = slug.strip_suffix(".rss") {
-        return crate::web::routes::club_rss(slug, &data).await;
-    }
-    let actor = find_actor_by_slug(&data.db, &slug)
-        .await?
-        .ok_or(Error::NotFound)?;
-    match actor.status.as_str() {
-        "active" => {
-            if accepts_activity_json(&headers) {
-                let group = group_from_actor(&actor, &data.config)?;
-                crate::federation::json_response(
-                    &WithContext::new(group, group_context()),
-                    ACTIVITY_JSON,
-                )
-            } else {
-                // ADR 0009: browsers get 303 to the web UI club page
-                // ([web] club). (In axum 0.7, `Redirect::to` is 303.)
-                Ok(Redirect::to(&data.config.web_club_url(&actor.slug)).into_response())
+    let (slug, feed) = split_feed_suffix(&slug);
+    match club_access(&data, slug, Some(&headers), feed.is_some()).await? {
+        ClubAccess::Active(actor) => match feed {
+            Some("ics") => crate::web::routes::club_ical(slug, &data).await,
+            Some("rss") => crate::web::routes::club_rss(slug, &data).await,
+            _ => {
+                if accepts_activity_json(&headers) {
+                    let group = group_from_actor(&actor, &data.config)?;
+                    crate::federation::json_response(
+                        &WithContext::new(group, group_context()),
+                        ACTIVITY_JSON,
+                    )
+                } else {
+                    Ok(redirect_to_web(&data.config, &actor))
+                }
             }
-        }
-        "suspended" | "deleted" => {
-            if accepts_activity_json(&headers) {
-                tombstone_response(&actor)
-            } else {
-                Ok(Redirect::to(&data.config.web_club_url(&actor.slug)).into_response())
-            }
-        }
-        // pending, rejected → 404 for AS2 and browser alike (§5.2).
-        _ => Err(Error::NotFound),
+        },
+        ClubAccess::Denied(response) => Ok(response),
     }
 }
 
-/// AS2 `Tombstone` for a suspended or deleted club, answered with
-/// `410 Gone` and `Content-Type: application/activity+json`.
+/// Splits a `.ics`/`.rss` suffix off the slug (axum 0.7 cannot match segment
+/// suffixes, so the actor route dispatches to the feeds itself).
+fn split_feed_suffix(slug: &str) -> (&str, Option<&'static str>) {
+    if let Some(s) = slug.strip_suffix(".ics") {
+        (s, Some("ics"))
+    } else if let Some(s) = slug.strip_suffix(".rss") {
+        (s, Some("rss"))
+    } else {
+        (slug, None)
+    }
+}
+
+/// Result of the §5.2 status check for a club route.
+///
+/// Spec: §5.2 status table
+pub enum ClubAccess {
+    /// Active club – serve the route normally.
+    Active(Box<Actor>),
+    /// Non-active club – send this response (404 / 403 / 410 / 303).
+    Denied(Response),
+}
+
+/// Applies the §5.2 status table to a route under `/v/{slug}`.
+///
+/// - `accept`: `Some(headers)` for the actor page, where a browser request
+///   (no AS2 media type) gets `303`; `None` for protocol-only routes
+///   (outbox, followers, following), which have no browser variant.
+/// - `feed`: the request targets a feed (`.ics`/`.rss`) – non-active clubs
+///   answer `404` there.
+///
+/// Spec: §5.2 status table
+pub async fn club_access(
+    data: &FedData,
+    slug: &str,
+    accept: Option<&HeaderMap>,
+    feed: bool,
+) -> Result<ClubAccess> {
+    let Some(actor) = find_actor_by_slug(&data.db, slug).await? else {
+        return Ok(ClubAccess::Denied(Error::NotFound.into_response()));
+    };
+    let as2 = accept.is_some_and(accepts_activity_json);
+    match actor.status.as_str() {
+        "active" => Ok(ClubAccess::Active(Box::new(actor))),
+        "suspended" => {
+            if feed {
+                Ok(ClubAccess::Denied(Error::NotFound.into_response()))
+            } else if as2 || accept.is_none() {
+                // Revision 3: 403, no Tombstone – a 410 would make Mobilizon
+                // delete its copies, and suspension is reversible (§5.11.5).
+                Ok(ClubAccess::Denied(forbidden_response(&actor)?))
+            } else {
+                Ok(ClubAccess::Denied(redirect_to_web(&data.config, &actor)))
+            }
+        }
+        "deleted" => {
+            if feed {
+                Ok(ClubAccess::Denied(Error::NotFound.into_response()))
+            } else if as2 || accept.is_none() {
+                Ok(ClubAccess::Denied(tombstone_response(&actor)?))
+            } else {
+                Ok(ClubAccess::Denied(redirect_to_web(&data.config, &actor)))
+            }
+        }
+        // pending, rejected → 404 for every variant (§5.2).
+        _ => Ok(ClubAccess::Denied(Error::NotFound.into_response())),
+    }
+}
+
+/// `303 See Other` to the web UI club page (`[web] club`, ADR 0009).
+///
+/// Spec: §5.2 content negotiation
+fn redirect_to_web(config: &crate::config::Config, actor: &Actor) -> Response {
+    // In axum 0.7, `Redirect::to` is 303 See Other.
+    Redirect::to(&config.web_club_url(&actor.slug)).into_response()
+}
+
+/// `403 Forbidden` with a JSON error body for a suspended club – AS2-free,
+/// no `Tombstone` (§5.2 revision 3, §5.11.5).
+///
+/// Spec: §5.2 status table
+fn forbidden_response(actor: &Actor) -> Result<Response> {
+    let body = serde_json::json!({
+        "error": "forbidden",
+        "message": format!("club '{}' is suspended", actor.slug),
+    });
+    let mut response = crate::federation::json_response(&body, "application/json")?;
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    Ok(response)
+}
+
+/// AS2 `Tombstone` for a deleted club, answered with `410 Gone` and
+/// `Content-Type: application/activity+json`.
 /// [Conv: Mobilizon re-fetches a deleted object and deletes its copy only
 /// on 410/404]. `deleted` is omitted: the actor row keeps no deletion
 /// timestamp.

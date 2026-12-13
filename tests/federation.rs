@@ -381,45 +381,76 @@ async fn actor_fetch_returns_404_for_unknown_pending_rejected() {
     }
 }
 
-/// Spec: §5.2 status table – a suspended or deleted club answers AS2
-/// requests with `410 Gone` and a `Tombstone` (`id`, `formerType: "Group"`),
-/// browser requests with `303` to the web UI (the UI shows a notice).
-/// [Conv: Mobilizon re-fetches and deletes its copy only on 410/404]
+/// Spec: §5.2 status table, revision 3 – a **suspended** club answers AS2
+/// requests with `403` and a JSON error body, **no Tombstone** (a 410 would
+/// make Mobilizon delete its copies; suspension is reversible, §5.11.5).
+/// Browser requests still get `303` to the web UI.
 #[tokio::test]
-async fn actor_fetch_returns_410_tombstone_for_suspended_and_deleted() {
+async fn actor_fetch_returns_403_for_suspended_club() {
     let app = common::app().await;
     app.insert_club("suspended-club", "Suspended", "suspended")
         .await;
+
+    // AS2 request → 403 with JSON error, no Tombstone.
+    let response = app
+        .request(
+            axum::http::Request::get("/v/suspended-club")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "forbidden");
+    assert_ne!(body["type"], "Tombstone", "no Tombstone for suspended");
+
+    // Browser request → 303 to the web UI.
+    let response = app.get("/v/suspended-club").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("https://{DOMAIN}/verein/suspended-club")
+    );
+}
+
+/// Spec: §5.2 status table – a **deleted** club answers AS2 requests with
+/// `410 Gone` and a `Tombstone` (`id`, `formerType: "Group"`), browser
+/// requests with `303` to the web UI.
+/// [Conv: Mobilizon re-fetches a deleted object and deletes its copy only
+/// on 410/404]
+#[tokio::test]
+async fn actor_fetch_returns_410_tombstone_for_deleted_club() {
+    let app = common::app().await;
     app.insert_club("deleted-club", "Deleted", "deleted").await;
 
-    for slug in ["suspended-club", "deleted-club"] {
-        // AS2 request → 410 with Tombstone.
-        let response = app
-            .request(
-                axum::http::Request::get(format!("/v/{slug}"))
-                    .header(header::ACCEPT, ACTIVITY_JSON)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(response.status(), StatusCode::GONE, "{slug}");
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "application/activity+json"
-        );
-        let tombstone = common::body_json(response).await;
-        assert_eq!(tombstone["type"], "Tombstone");
-        assert_eq!(tombstone["id"], format!("https://{DOMAIN}/v/{slug}"));
-        assert_eq!(tombstone["formerType"], "Group");
+    // AS2 request → 410 with Tombstone.
+    let response = app
+        .request(
+            axum::http::Request::get("/v/deleted-club")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let tombstone = common::body_json(response).await;
+    assert_eq!(tombstone["type"], "Tombstone");
+    assert_eq!(tombstone["id"], format!("https://{DOMAIN}/v/deleted-club"));
+    assert_eq!(tombstone["formerType"], "Group");
 
-        // Browser request → 303 to the web UI.
-        let response = app.get(&format!("/v/{slug}")).await;
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{slug}");
-        assert_eq!(
-            response.headers()[header::LOCATION],
-            format!("https://{DOMAIN}/verein/{slug}")
-        );
-    }
+    // Browser request → 303 to the web UI.
+    let response = app.get("/v/deleted-club").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("https://{DOMAIN}/verein/deleted-club")
+    );
 }
 
 /// Spec: §5.2 – `GET /v/{slug}/followers` answers an `OrderedCollection` as
@@ -483,20 +514,89 @@ async fn following_returns_total_items_zero() {
     assert!(collection.get("orderedItems").is_none());
 }
 
-/// Spec: §5.2 – 404 on the collections for unknown or non-active clubs.
+/// Spec: §5.2 status table for **all routes under `/v/{slug}`** (here the
+/// protocol routes outbox, followers, following): active → `200` (outbox is
+/// still a `501` stub), unknown/pending/rejected → `404`, suspended → `403`,
+/// deleted → `410` with `Tombstone` (`formerType: "Group"`).
 #[tokio::test]
-async fn collections_return_404_for_unknown_or_pending_club() {
+async fn club_protocol_routes_follow_status_table() {
     let app = common::app().await;
-    app.insert_club("pending-club", "Pending", "pending").await;
-
-    for uri in [
-        "/v/doesnotexist/followers",
-        "/v/pending-club/followers",
-        "/v/doesnotexist/following",
-    ] {
-        let response = app.get(uri).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    let states = [
+        ("active-club", "active"),
+        ("pending-club", "pending"),
+        ("rejected-club", "rejected"),
+        ("suspended-club", "suspended"),
+        ("deleted-club", "deleted"),
+    ];
+    for (slug, status) in states {
+        app.insert_club(slug, slug, status).await;
     }
+
+    for (slug, status) in states {
+        for route in ["/outbox", "/followers", "/following"] {
+            let uri = format!("/v/{slug}{route}");
+            let response = app.get(&uri).await;
+            match status {
+                "active" => {
+                    let expected = if route == "/outbox" {
+                        StatusCode::NOT_IMPLEMENTED // stub
+                    } else {
+                        StatusCode::OK
+                    };
+                    assert_eq!(response.status(), expected, "{uri}");
+                }
+                "suspended" => assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}"),
+                "deleted" => {
+                    assert_eq!(response.status(), StatusCode::GONE, "{uri}");
+                    let tombstone = common::body_json(response).await;
+                    assert_eq!(tombstone["type"], "Tombstone", "{uri}");
+                    assert_eq!(tombstone["formerType"], "Group", "{uri}");
+                }
+                _ => assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}"),
+            }
+        }
+    }
+
+    // Unknown slug → 404 on every route.
+    for route in ["/outbox", "/followers", "/following"] {
+        let response = app.get(&format!("/v/doesnotexist{route}")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
+    }
+}
+
+/// Spec: §5.2 status table – feeds (`.ics`/`.rss`) answer `404` for every
+/// non-active club before reaching the stub (`501` for an active club).
+#[tokio::test]
+async fn club_feeds_answer_404_for_non_active_clubs() {
+    let app = common::app().await;
+    let states = [
+        ("active-club", "active"),
+        ("pending-club", "pending"),
+        ("rejected-club", "rejected"),
+        ("suspended-club", "suspended"),
+        ("deleted-club", "deleted"),
+    ];
+    for (slug, status) in states {
+        app.insert_club(slug, slug, status).await;
+    }
+
+    for (slug, status) in states {
+        for suffix in [".ics", ".rss"] {
+            let uri = format!("/v/{slug}{suffix}");
+            let response = app.get(&uri).await;
+            if status == "active" {
+                assert_eq!(
+                    response.status(),
+                    StatusCode::NOT_IMPLEMENTED,
+                    "{uri} (stub)"
+                );
+            } else {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+            }
+        }
+    }
+    let response = app.get("/v/doesnotexist.ics").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// Spec: §5.2 NodeInfo [Conv] – `/.well-known/nodeinfo` answers

@@ -69,6 +69,10 @@ async fn html_and_static_paths_return_404() {
 #[tokio::test]
 async fn stubs_return_501() {
     let app = common::app().await;
+    // An active club exists, so the feed/outbox routes reach their stubs;
+    // for non-active clubs the §5.2 status table answers 404 first.
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
     for uri in [
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",

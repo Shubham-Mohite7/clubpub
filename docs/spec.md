@@ -45,6 +45,9 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.7    | Subcommands, backup, logging, installation outline, new configuration sections. |
 | 2026-12-13 | §5.8    | AC-07, AC-08, AC-10 sharpened; AC-11 to AC-29 added. |
 | 2026-12-13 | §5.9–§5.13 | New: feeds and map data (Q-04 decided), categories, client API, registration and moderation, inbound limits and security, legal and privacy. |
+| 2026-12-13 | §5.10.5, §5.10.6 | **Revision 3:** API resources and payloads (club, event, note, inbox item, account, report, admin views), input formats for local times and all-day events, JSON Merge Patch for `PATCH`, catalogue of error codes. |
+| 2026-12-13 | §5.3, §5.7.2 | Configuration is the only source of instance settings; the `instance` row mirrors it at startup and guards against a changed `domain`. Text fields store the plain-text source; HTML is generated on output. `[instance]` gains `description` and `bbox`. |
+| 2026-12-13 | §5.11.6 | Locations: no geocoding service; coordinates come from the club (map click or input) and must lie inside `bbox`; events fall back to the club location. |
 
 ### 0.3 Open questions
 
@@ -258,7 +261,7 @@ a later migration.
 
 | Table | Columns | Migration |
 |---|---|---|
-| `instance` | id (always 1), domain, name, description, default_timezone (default `Europe/Berlin`), created_at | 1 (+ column new) |
+| `instance` | id (always 1), domain, name, description, default_timezone (default `Europe/Berlin`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
 | `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`ev`, `nev`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
 | `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
 | `note` | uuid, actor_id, content, published, updated, deleted, likes_count, announces_count | new |
@@ -291,6 +294,18 @@ private key, SPKI public key) is generated and stored; it is used for HTTP
 Signatures (§5.5) [Conv]. The `ap_id` of a club is `{base_url}/v/{slug}`, of
 the relay `{base_url}/relay`. The relay row is created by migration or on first
 start.
+
+**Instance row:** the configuration (§5.7.2) is the only source of instance
+settings. At startup the backend writes `name`, `description` and
+`default_timezone` from `[instance]` into the row (creating it on first start
+with `domain` and `created_at`). If `domain` differs from the stored one, the
+backend refuses to start: every actor id contains the domain, and a change
+would orphan all followers. Changing the domain is out of scope (Phase 3, Move).
+
+**Text fields** (`actor.summary`, `event.content`, `note.content`) store the
+plain-text source as entered (§5.11.4). HTML for AS2, feeds and the API is
+generated from it on output, deterministically, so editing returns the
+original text.
 
 **All-day events and time zones:** times are stored in UTC. For all-day
 events, `start_time` is local midnight of the first day and `end_time` local
@@ -771,10 +786,12 @@ debug = false                  # http and localhost federation, no SSRF check; d
 
 [instance]                     # optional, defaults shown
 name = "Vereine im Saarland"
+description = ""               # shown by the UI, NodeInfo metadata
 region = "Saarland"            # addressRegion (§5.4.3)
 country = "DE"                 # addressCountry
 timezone = "Europe/Berlin"
 registration_open = true
+bbox = [6.35, 49.1, 7.41, 49.64]   # [min_lon, min_lat, max_lon, max_lat], §5.11.6
 
 [web]                          # web UI URLs for `url`, 303 redirects, mails
 base_url = "https://vereine.example"   # same host as domain (§5.4)
@@ -1057,8 +1074,12 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 - JSON over HTTPS under `/api/v1`, described by an OpenAPI 3.1 document
   generated from the code, served at `/api/v1/openapi.json` (ADR 0009).
 - Request and response bodies are `application/json; charset=utf-8`; field
-  names `snake_case`; timestamps RFC 3339; local event times are given with
-  offset and `timezone`.
+  names `snake_case`; timestamps RFC 3339; event times as in §5.10.5.
+- `POST` creates, `PUT` replaces a single value (password, email), `PATCH`
+  uses JSON Merge Patch (RFC 7396): absent field = unchanged, `null` = clear
+  (only for optional fields; `null` on a required field → `422`).
+- Unknown fields in request bodies → `400` (`unknown_field`), so typos in a
+  third-party UI surface early.
 - Errors: `{"error": "<code>", "message": "<English text>", "fields":
   {"<field>": "<code>"}}` with `400` (malformed), `401` (no session), `403`
   (forbidden, CSRF), `404`, `409` (conflict, e.g. slug taken), `410`, `422`
@@ -1145,6 +1166,184 @@ meet WCAG 2.1 AA (BITV 2.0 as the German reference); offer every function
 except the map without JavaScript where feasible, and offer the event list as
 the equivalent of the map.
 
+#### 5.10.5 Resources and payloads
+
+The OpenAPI document (§5.10.1) is generated from these definitions. Field
+types: `string`, `int`, `bool`, `date` (`YYYY-MM-DD`), `local_datetime`
+(`YYYY-MM-DDTHH:MM`, no offset, minutes precision), `timestamp` (RFC 3339
+UTC), `url`. `?` marks optional fields (may be absent or `null`).
+
+**Shared objects**
+
+| Object | Fields |
+|---|---|
+| `Address` | `street?`, `postal_code?` (5 digits), `locality?` |
+| `Location` | `lat` (float), `lon` (float) – both or none (§5.11.6) |
+| `ClubRef` | `slug`, `name`, `url` (web UI), `handle` (`@slug@domain`) |
+| `Category` | `slug`, `label` (German), `mobilizon_id` |
+| `Page<T>` | `items: [T]`, `page`, `per_page`, `total` |
+
+**Club**
+
+`ClubPublic` (`GET /api/v1/clubs`, `/clubs/{slug}`):
+
+| Field | Notes |
+|---|---|
+| `slug`, `handle`, `name` | |
+| `ap_id`, `url` | backend id, web UI URL |
+| `summary_html` | generated HTML (§5.11.4) |
+| `category` | slug, `null` if unset |
+| `legal_form` | `ev` or `nev` |
+| `register_nr?`, `register_court?`, `website?` | |
+| `address` (`Address`), `location?` (`Location`) | |
+| `follower_count`, `upcoming_event_count` | |
+| `created_at` | |
+
+`ClubOwn` (`GET /api/v1/me/club`) = `ClubPublic` plus `summary` (plain-text
+source), `status`, `status_reason?`, `discoverable`, `approved_at?`.
+
+`ClubPatch` (`PATCH /api/v1/me/club`), all optional: `name`, `summary`,
+`category`, `legal_form`, `register_nr`, `register_court`, `website`,
+`address`, `location`, `discoverable`. `slug` is immutable (`400
+unknown_field` if sent). A change to any field shown in the Group object
+(§5.4.1) sends `Update{Group}`. Changing `legal_form`, `register_nr` or
+`register_court` is allowed but recorded in `audit_log` with the old values
+so the admin can re-check.
+
+**Event**
+
+`EventPublic` (`GET /api/v1/events`, `/events/{uuid}`, club lists):
+
+| Field | Notes |
+|---|---|
+| `uuid`, `ap_id`, `url` | |
+| `club` | `ClubRef` |
+| `name`, `description_html` | |
+| `category` | effective slug; `category_own` = event's own or `null` |
+| `all_day` | |
+| `start`, `end?` | `timestamp`; for all-day events local midnight converted to UTC (§5.3) |
+| `start_local`, `end_local?` | timed: `local_datetime`; all-day: `date`, `end_local` inclusive |
+| `timezone` | IANA |
+| `status` | `scheduled`, `cancelled`, `postponed` |
+| `location` | `{name?, address: Address, location?: Location, source: "event" \| "club"}` with the club fallback applied (§5.9.2) |
+| `published`, `updated?`, `likes_count`, `announces_count` | |
+
+`EventOwn` (`/api/v1/me/events…`) = `EventPublic` plus `description` (plain
+text), `sequence`, `deleted?`. The list includes past events (`?when=past`,
+`upcoming` (default), `all`).
+
+`EventInput` (`POST /api/v1/me/events`; `PATCH` takes the same fields, all
+optional):
+
+| Field | Rules |
+|---|---|
+| `name` | required, 3–200 characters, no `<` or `>` |
+| `description` | optional plain text, max 5000 |
+| `category` | optional slug; `null` = inherit the club's |
+| `all_day` | default `false` |
+| `start_local` | required. Timed: `local_datetime`; all-day: `date` |
+| `end_local` | optional. Timed: `local_datetime` after `start_local`; all-day: `date` ≥ `start_local` (inclusive) |
+| `timezone` | optional IANA name, default `[instance] timezone` |
+| `location_name` | optional, max 150 |
+| `address` | optional `Address` |
+| `location` | optional `Location` inside `bbox` |
+| `status` | `PATCH` only: `scheduled` or `postponed`; cancelling uses `POST …/cancel` |
+
+Local times are converted with `timezone`. A local time that does not exist
+(spring DST gap) → `422 invalid_local_time`; an ambiguous one (autumn) takes
+the earlier instant. Duration over 14 days → `422 too_long_duration`. Creating
+an event that starts before now → `422 start_in_past`. Response: `201` with
+`EventOwn` and `Location` header.
+
+**Announcement**
+
+`NotePublic`: `uuid`, `ap_id`, `url`, `club` (`ClubRef`), `content_html`,
+`published`, `likes_count`, `announces_count`. `NoteOwn` adds `content`
+(plain text). `NoteInput`: `content`, required, 1–500 characters.
+
+**Inbox item** (`GET /api/v1/me/inbox`)
+
+| Field | Notes |
+|---|---|
+| `id`, `kind` (`mention`, `reply`), `private`, `read`, `received_at` | |
+| `author` | `{id, name?, handle?, url?}` from `remote_actor` |
+| `object_id`, `object_url?` | remote Note |
+| `content_html` | sanitized (§5.11.4) |
+| `in_reply_to?` | `{type: "event" \| "note", uuid, name?}` for replies to own objects |
+
+`PATCH /api/v1/me/inbox/{id}`: `{read: bool}`. Query `?unread=true`.
+
+**Account and authentication**
+
+| Request | Body | Response |
+|---|---|---|
+| `POST /auth/register` | `name`, `slug`, `legal_form`, `register_nr?`, `register_court?`, `category`, `address` (all three fields required), `website?`, `email`, `password`, `declaration_accepted: true`, `declaration_version`, `website_url` (honeypot, must be empty) | `201` `{status: "pending"}`; a filled honeypot gets the same response and nothing is stored |
+| `POST /auth/verify-email` | `token` | `204` |
+| `POST /auth/login` | `email`, `password` | `200` `Me`, sets the cookie |
+| `POST /auth/logout` | – | `204` |
+| `GET /auth/me` | – | `200` `Me` or `401` |
+| `POST /auth/password/forgot` | `email` | `202` always |
+| `POST /auth/password/reset` | `token`, `password` | `204` |
+| `PUT /me/password` | `current`, `new` | `204` |
+| `PUT /me/email` | `email`, `password` | `202` (verification mail; the old address stays until verified) |
+| `DELETE /me/club` | `slug`, `password` | `202` |
+
+`Me`: `{email, email_verified, is_admin, club: {slug, name, status} | null}`.
+Login before the email is verified → `403 email_not_verified` (checked only
+after the password is correct, so it reveals nothing to strangers). A pending
+or rejected club can log in and sees its status; it cannot create events or
+notes (`403 forbidden`).
+`GET /api/v1/instance` returns the current `declaration_version` and its text
+so the UI shows exactly the stored wording (§5.11.1).
+
+**Report**
+
+`ReportInput` (`POST /api/v1/reports`): `target_type` (`club`, `event`,
+`note`), `target_ref` (slug or uuid), `reason` (`spam`, `illegal`,
+`not_a_club`, `other`), `comment?` (max 1000), `contact_email?`. Response
+`202`. `POST /me/inbox/{id}/report` takes `reason`, `comment?`.
+
+**Admin views**
+
+| Resource | Fields |
+|---|---|
+| `AdminClub` | `ClubOwn` + `id`, `email`, `email_verified_at?`, `declaration`, `declaration_version`, `declared_at`, `flags: ["postal_code_outside_region", …]`, `created_at` |
+| `AdminReport` | all `report` columns; `target` resolved to `ClubRef`/`EventPublic`/`NotePublic` or the remote URI |
+| `DomainBlock` | `domain`, `reason`, `public_note?`, `created_at`, `created_by` |
+| `HostHealth` | all `host_health` columns plus `pending_jobs` |
+| `AuditEntry` | `id`, `at`, `account_email`, `action`, `target`, `detail` |
+| `PendingMail` | `id`, `to_address`, `subject`, `body`, `created_at` |
+
+Admin actions: `approve` (no body), `reject` and `suspend` (`{reason}`,
+required, max 1000), `unsuspend` (no body), `resolve` (`{status: "resolved" |
+"dismissed", resolution, forward: bool}`), `POST /admin/domain-blocks`
+(`{domain, reason, public_note?}`; `domain` is a plain host name, lowercased).
+
+#### 5.10.6 Error codes
+
+`error` is one of the codes below; `fields` maps field names (dotted for
+nested fields, e.g. `address.postal_code`) to codes. The UI translates them.
+
+| HTTP | `error` | Meaning |
+|---|---|---|
+| 400 | `malformed_json`, `unknown_field`, `invalid_parameter` | request cannot be read |
+| 401 | `unauthenticated`, `invalid_credentials` | no session; wrong email or password (same for both) |
+| 403 | `forbidden`, `csrf_failed`, `registration_closed`, `club_suspended`, `email_not_verified` | |
+| 404 | `not_found` | also for objects of other clubs |
+| 409 | `slug_taken`, `email_taken`, `already_cancelled` | |
+| 410 | `gone` | deleted object |
+| 413 | `payload_too_large` | |
+| 422 | `validation_failed` (details in `fields`), `invalid_token`, `token_expired` | |
+| 429 | `rate_limited`, `pending_limit_reached` | `Retry-After` header |
+| 500 | `internal` | no details in the body |
+
+Field codes: `required`, `too_short`, `too_long`, `invalid_format`,
+`invalid_choice`, `slug_reserved`, `slug_taken`, `outside_region`,
+`end_before_start`, `start_in_past`, `too_long_duration`,
+`invalid_local_time`, `invalid_timezone`, `password_too_short`,
+`password_too_long`, `password_blocked`, `must_be_https`, `must_be_true`,
+`incomplete_location`.
+
 ### 5.11 Accounts, registration, content and moderation
 
 #### 5.11.1 Registration and approval (F-07)
@@ -1204,7 +1403,7 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
 | Create event | insert, `status=scheduled` | `Create{Event}` to club followers; relay `Announce` |
 | Edit event | update, `updated=now`, `sequence+1` | `Update{Event}`, debounced 60 s, at most 10 per event per hour |
 | Cancel | `status=cancelled`, `sequence+1` | `Update{Event}` with `CANCELLED` |
-| Postpone | new times, `status=postponed` optional | `Update{Event}` |
+| Postpone | `PATCH` with new times and/or `status=postponed`, `sequence+1` | `Update{Event}` |
 | Delete event | `deleted=now`, content cleared | `Delete` with `Tombstone`; `410` |
 | Create announcement | insert `note` | `Create{Note}` |
 | Delete announcement | `deleted=now` | `Delete` with `Tombstone`; `410` |
@@ -1220,6 +1419,26 @@ URLs become links. The server escapes and builds the HTML and passes it
 through `ammonia` with the whitelist of §5.4. Incoming inbox content is
 sanitized the same way. Limits: event name 3–200, location name 150, event
 description 5000, announcement 500, club summary 500 characters.
+
+#### 5.11.6 Locations
+
+- **No geocoding service.** Neither the backend nor the reference UI sends
+  addresses to an external geocoder (privacy, §5.7.3; no external requests).
+  Coordinates come from the club: it clicks on the self-hosted map in the UI
+  or enters latitude and longitude. A postal-code centroid fallback from
+  embedded OSM data is Phase 2.
+- **Validation:** `lat` and `lon` are given together or not at all
+  (`incomplete_location`); they must lie inside `[instance] bbox`
+  (`outside_region`). Stored rounded to 6 decimals.
+- **Club location** is optional at registration. A club without coordinates
+  appears in lists but not on the map (§5.9.3); the club area of the UI should
+  ask for it.
+- **Event location:** an event may set its own `location_name`, `address`
+  and `location`. Missing parts are filled from the club at read time
+  (§5.9.2) and marked with `location.source = "club"` in the API. The
+  fallback applies field-group-wise: if the event has any address field, the
+  whole address is the event's; likewise for coordinates.
+- `osm_ref` is reserved for Phase 2 and not exposed in the API.
 
 #### 5.11.5 Moderation (F-08)
 

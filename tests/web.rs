@@ -77,7 +77,6 @@ async fn stubs_return_501() {
         "/v/tv-musterdorf.ics",
         "/v/tv-musterdorf.rss",
         "/v/tv-musterdorf/outbox",
-        "/e/00000000-0000-0000-0000-000000000000",
         "/n/00000000-0000-0000-0000-000000000000",
         "/termine.ics",
         "/karte.geojson",
@@ -85,4 +84,8 @@ async fn stubs_return_501() {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
+
+    // /e/{uuid} is implemented now: unknown uuid → 404 (§5.2 status table).
+    let response = app.get("/e/00000000-0000-0000-0000-000000000000").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

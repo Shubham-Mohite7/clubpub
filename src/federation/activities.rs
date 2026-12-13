@@ -221,6 +221,11 @@ async fn handle_undo(activity: &serde_json::Value, actor: &str, data: &FedData) 
             delete_follower_by_activity(&data.db, actor, follow_id).await?;
         }
         Some(serde_json::Value::Object(follow)) => {
+            // Only `Undo{Follow}` removes a follower; e.g. `Undo{Block}` of a
+            // club must not (§5.5.1).
+            if follow.get("type").and_then(|v| v.as_str()) != Some("Follow") {
+                return Ok(());
+            }
             if let Some(local_ap) = follow.get("object").and_then(|v| v.as_str()) {
                 if let Some(local) = find_actor_by_ap_id(&data.db, local_ap).await? {
                     delete_follower(&data.db, local.id, actor).await?;

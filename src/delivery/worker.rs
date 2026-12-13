@@ -142,9 +142,14 @@ pub fn classify(status: Option<u16>, retry_after: Option<Duration>) -> DeliveryO
         };
     }
     if matches!(s, 408 | 425 | 429) {
-        return DeliveryOutcome::Retry(Some(
-            retry_after.unwrap_or(Duration::ZERO).min(MAX_RETRY_AFTER),
-        ));
+        // Without `Retry-After` the normal schedule applies; never retry at once.
+        return DeliveryOutcome::Retry(retry_after.map(|d| d.min(MAX_RETRY_AFTER)));
+    }
+    if (300..400).contains(&s) {
+        // Redirects are not followed for deliveries (§5.6): permanent failure.
+        return DeliveryOutcome::Failed {
+            purge_followers: false,
+        };
     }
     if (400..500).contains(&s) {
         return DeliveryOutcome::Failed {
@@ -346,7 +351,10 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
             purge_followers: false,
         });
     }
-    if inbox.scheme() != "https" && !data.config.debug {
+    if let Err(reason) =
+        crate::federation::verifier::check_delivery_target(&inbox, data.config.debug).await
+    {
+        tracing::warn!(job = job.id, %reason, "delivery target refused");
         return Ok(DeliveryOutcome::Failed {
             purge_followers: false,
         });
@@ -376,6 +384,8 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
         reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TOTAL_TIMEOUT)
+            // Redirect targets could not be checked (§5.12); none are followed.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     });
@@ -450,13 +460,16 @@ mod tests {
             classify(Some(429), Some(Duration::from_secs(48 * 3600))),
             DeliveryOutcome::Retry(Some(MAX_RETRY_AFTER))
         );
+        // Without Retry-After the normal schedule applies (no immediate retry).
+        assert_eq!(classify(Some(408), None), DeliveryOutcome::Retry(None));
+        assert_eq!(classify(Some(425), None), DeliveryOutcome::Retry(None));
+        assert_eq!(classify(Some(429), None), DeliveryOutcome::Retry(None));
+        // Redirects are not followed: permanent failure.
         assert_eq!(
-            classify(Some(408), None),
-            DeliveryOutcome::Retry(Some(Duration::ZERO))
-        );
-        assert_eq!(
-            classify(Some(425), None),
-            DeliveryOutcome::Retry(Some(Duration::ZERO))
+            classify(Some(302), None),
+            DeliveryOutcome::Failed {
+                purge_followers: false
+            }
         );
         assert_eq!(classify(Some(500), None), DeliveryOutcome::Retry(None));
         assert_eq!(classify(Some(503), None), DeliveryOutcome::Retry(None));

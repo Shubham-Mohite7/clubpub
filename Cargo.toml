@@ -12,9 +12,14 @@ publish = false
 activitypub_federation = { version = "0.6", default-features = false, features = ["axum"] }
 anyhow = "1.0.105"
 axum = "0.7.9"
+base64 = "0.22"        # HTTP Signature digest/signature encoding (draft-cavage) [Conv], same version as rsa
 chrono = "0.4.46"
+httpdate = "1"        # Date header of signed requests (draft-cavage) [Conv]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }  # delivery worker (§5.6), same features as activitypub_federation
+rsa = "0.9"           # HTTP Signatures RSASSA-PKCS1-v1_5 SHA-256 (draft-cavage) [Conv], same version as activitypub_federation
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.10"         # SHA-256 for HTTP Signatures [Conv], same version as rsa
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }

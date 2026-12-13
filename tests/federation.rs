@@ -815,3 +815,76 @@ async fn actor_without_coordinates_has_no_location() {
         "no location without lat/lon"
     );
 }
+
+/// Test infrastructure (spec §5.8: the fake replaces Mastodon/Mobilizon):
+/// the fake remote server serves its `Person` actor as
+/// `application/activity+json` and records a signed POST (draft-cavage
+/// [Conv]) with all headers.
+#[tokio::test]
+async fn fake_remote_serves_actor_and_records_signed_post() {
+    let fake = common::fake::start().await;
+
+    // GET the actor.
+    let client = reqwest::Client::new();
+    let res = client
+        .get(format!("{}/users/alice", fake.base_url))
+        .header(header::ACCEPT, ACTIVITY_JSON)
+        .send()
+        .await
+        .expect("fetch actor");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        res.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let actor: serde_json::Value = res.json().await.expect("actor json");
+    assert_eq!(actor["type"], "Person");
+    assert_eq!(actor["id"], fake.actor_id);
+    assert_eq!(actor["inbox"], fake.inbox_url);
+    assert_eq!(actor["endpoints"]["sharedInbox"], fake.shared_inbox_url);
+    assert_eq!(actor["publicKey"]["publicKeyPem"], fake.keypair.public_key);
+
+    // POST a signed activity to the shared inbox.
+    let body = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/follows/1", fake.base_url),
+        "type": "Follow",
+        "actor": fake.actor_id,
+        "object": "https://vereine.example/v/tv-musterdorf",
+    })
+    .to_string();
+    let (host, path) = common::fake::split_url(&fake.shared_inbox_url);
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let request = common::fake::signed_post(
+        &path,
+        &host,
+        body.as_bytes(),
+        &fake.keypair.private_key,
+        &key_id,
+    );
+    let res = common::fake::send(request, &fake.base_url).await;
+    assert_eq!(res.status(), reqwest::StatusCode::ACCEPTED);
+
+    let received = fake.received.lock().expect("lock").clone();
+    assert_eq!(received.len(), 1);
+    let recorded = &received[0];
+    assert_eq!(recorded.method, "POST");
+    assert_eq!(recorded.uri, "/inbox");
+    assert!(recorded
+        .headers
+        .get("signature")
+        .expect("signature header")
+        .to_str()
+        .expect("str")
+        .contains("rsa-sha256"));
+    assert!(recorded
+        .headers
+        .get("digest")
+        .expect("digest")
+        .to_str()
+        .expect("str")
+        .starts_with("SHA-256="));
+    let recorded_body: serde_json::Value =
+        serde_json::from_slice(&recorded.body).expect("recorded json");
+    assert_eq!(recorded_body["type"], "Follow");
+}

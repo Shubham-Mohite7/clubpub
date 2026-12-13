@@ -1,6 +1,9 @@
 //! Shared helpers for integration tests.
 #![allow(dead_code)]
 
+pub mod fake;
+
+use activitypub_federation::config::FederationConfig;
 use activitypub_federation::http_signatures::Keypair;
 use axum::body::Body;
 use axum::http::{Request, Response};
@@ -26,6 +29,8 @@ pub fn test_keypair() -> Keypair {
 pub struct TestApp {
     pub router: Router,
     pub state: AppState,
+    /// Federation configuration; tests spawn the background workers with it.
+    pub federation: FederationConfig<AppState>,
     _dir: TempDir,
 }
 
@@ -43,9 +48,25 @@ pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
     }
 }
 
+/// Base configuration with `debug = true`: `http://` base URLs and
+/// `localhost` fetch targets are allowed (§5.12). Needed by tests that talk
+/// to the fake remote server (item: receive pipeline, AC-01/AC-09/AC-14).
+pub fn debug_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
+    let mut config = base_config(data_dir);
+    config.debug = true;
+    config
+}
+
 pub async fn app() -> TestApp {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = base_config(dir.path());
+    build_app(config, dir).await
+}
+
+/// Test app with `debug = true` (http base URL, localhost fetches allowed).
+pub async fn debug_app() -> TestApp {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = debug_config(dir.path());
     build_app(config, dir).await
 }
 
@@ -62,6 +83,7 @@ async fn build_app(config: Config, dir: TempDir) -> TestApp {
     TestApp {
         router: app.router,
         state,
+        federation: app.federation,
         _dir: dir,
     }
 }

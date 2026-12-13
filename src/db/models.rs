@@ -102,6 +102,22 @@ pub struct Follower {
     pub created_at: String,
 }
 
+/// Announcement (`Note`): `content` is the plain-text source, the HTML for
+/// AS2 is generated on output (§5.11.4).
+///
+/// Spec: §5.3 `note`, §5.4.4 Announcement
+#[derive(Debug, Clone, FromRow)]
+pub struct Note {
+    pub uuid: String,
+    pub actor_id: i64,
+    pub content: String,
+    pub published: String,
+    pub updated: Option<String>,
+    pub deleted: Option<String>,
+    pub likes_count: i64,
+    pub announces_count: i64,
+}
+
 /// Job in the persistent delivery queue.
 ///
 /// Spec: §5.3 `delivery_job`, §5.6 Delivery, ADR 0004

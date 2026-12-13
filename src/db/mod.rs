@@ -6,6 +6,8 @@ pub mod actors;
 pub mod blocks;
 pub mod events;
 pub mod models;
+pub mod notes;
+pub mod outbox;
 pub mod queue;
 pub mod startup;
 
@@ -77,6 +79,7 @@ mod tests {
                 "follower",
                 "inbox_queue",
                 "instance",
+                "note",
                 "received_activity",
                 "remote_actor"
             ]
@@ -263,6 +266,7 @@ mod tests {
                 "follower",
                 "inbox_queue",
                 "instance",
+                "note",
                 "received_activity",
                 "remote_actor"
             ]
@@ -449,6 +453,69 @@ mod tests {
                 .await
                 .unwrap();
         assert!(idx.contains("actor_id, start_time"), "{idx}");
+
+        let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(fk.is_empty(), "foreign key violations: {fk:?}");
+    }
+
+    /// Spec: §5.3 revision 5 – migration 5 creates the `note` table
+    /// (uuid, actor_id, content, published, updated, deleted,
+    /// likes_count, announces_count) with the §5.3 index
+    /// `note(actor_id, published) WHERE deleted IS NULL` and the FK to
+    /// `actor`.
+    #[tokio::test]
+    async fn migration5_note_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        let mut conn = pool.acquire().await.unwrap();
+
+        migrator.run_to(20261215000000, &mut *conn).await.unwrap();
+        sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem)
+             VALUES ('group', 'tv-musterdorf', 'https://vereine.example/v/tv-musterdorf', 'TV Musterdorf', 'active', 'PRIVATE', 'PUBLIC')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        migrator.run(&mut *conn).await.unwrap();
+
+        // Table exists with defaults; FK to actor enforced.
+        sqlx::query(
+            "INSERT INTO note (uuid, actor_id, content) VALUES ('uuid-1', (SELECT id FROM actor WHERE slug = 'tv-musterdorf'), 'Hallo Welt')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let note = sqlx::query_as::<_, crate::db::models::Note>(
+            "SELECT * FROM note WHERE uuid = 'uuid-1'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(note.content, "Hallo Welt");
+        assert!(note.published.ends_with('Z'));
+        assert_eq!(note.updated, None);
+        assert_eq!(note.deleted, None);
+        assert_eq!(note.likes_count, 0);
+        assert_eq!(note.announces_count, 0);
+
+        let bad = sqlx::query("INSERT INTO note (uuid, actor_id) VALUES ('uuid-2', 9999)")
+            .execute(&mut *conn)
+            .await;
+        assert!(bad.is_err(), "FK actor_id must reject unknown actor");
+
+        // Index of §5.3.
+        let (idx,): (String,) =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'note_actor_published_idx'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(idx.contains("actor_id, published"), "{idx}");
 
         let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
             .fetch_all(&mut *conn)

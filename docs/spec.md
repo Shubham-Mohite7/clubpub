@@ -57,6 +57,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.7.5 | Pre-migration backup named after the newest applied migration (the database stores no binary version). |
 | 2026-12-13 | §5.2, §5.4.1, §5.7.2, §5.7.5 | Clarified after code review: suspended clubs answer `club_suspended`; Place `name` omitted without address; `domain` must be lowercase; `backups/` is mode `0700`. |
 | 2026-12-13 | §4.1, §5.7.1, §0.3 | **Pilot milestone** before the full MVP: federation, events, announcements, feeds, map, minimal club API and reference UI; clubs and moderation via CLI; self-registration, mails, inbox view, reactions, reports and admin API follow in the MVP. New CLI commands `club …` and `domain-block …`; Q-10. |
+| 2026-12-13 | §5.5.4, §5.6, §5.12 | After review of slice P1: inbound signatures verified by ClubPub itself; deliveries follow no redirects (`3xx` = failed), check the inbox URL against the SSRF rules before each attempt, and use the schedule when `Retry-After` is missing. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -768,7 +769,7 @@ ignored (no secure mode in the MVP).
 |---|---|---|
 | RSA key generation | `generate_actor_keypair` | storing keys |
 | Signing POST and GET | `sign_request`, signed fetch | `http_signature_compat(true)` (signs `(request-target) content-type date digest host`, no `(created)`; required for Mastodon signed GETs with `host`); `signed_fetch_actor` = relay |
-| Digest, signature, id/actor host | `receive_activity` | pre-checks of step 4 the library skips (algorithm, signed header list, Date parse and future limit, keyId host) |
+| Digest, signature, id/actor host | `receive_activity` (not used) | ClubPub verifies inbound signatures itself (`federation::signatures`, `rsa` crate), because the pipeline needs control over every step and status code; the library is used for actor fetches |
 | Key refresh on failure | no (24 h refetch only) | one forced refetch, rate-limited |
 | Deleted actors | `410` → `ObjectDeleted` + `Object::delete` | map to `202`; purge data in `Object::delete` |
 | Status codes, body limit | returns errors; 200 KiB limit answers 500 | mapping to 400/401/403/413/503/202 |
@@ -801,8 +802,10 @@ ignored (no secure mode in the MVP).
 - **Signing:** every request signed with the signing actor's key, `Date` set
   fresh per attempt (§5.5.4 library row) [Conv].
 - **Timeouts:** connect 5 s, total 10 s; response body ignored beyond 64 KiB;
-  at most 3 redirects for deliveries, each re-checked against the SSRF rules
-  (§5.12).
+  redirects are not followed (a signature covers the original path, and the
+  target could not be checked); a `3xx` answer is a permanent failure. The
+  inbox URL is checked against the SSRF rules (§5.12) before every attempt,
+  because it comes from a remote actor document.
 - **Concurrency:** global 16 requests in flight, per host 2 (configurable,
   §5.7.2). The worker polls every 5 s for `status='pending' AND
   next_attempt_at <= now`, ordered by `next_attempt_at`.
@@ -815,7 +818,8 @@ ignored (no secure mode in the MVP).
 | `2xx` | `done`; host success |
 | `410 Gone` | job `failed`; if the target is a personal inbox, delete that remote actor's `follower` rows |
 | other `4xx` except below | job `failed` (permanent); host not penalised [Conv: library `handle_response`] |
-| `408`, `425`, `429` | retry; honour `Retry-After` (capped at 24 h) |
+| `3xx` | job `failed` (redirects are not followed) |
+| `408`, `425`, `429` | retry; honour `Retry-After` (capped at 24 h), otherwise the schedule below |
 | `5xx`, timeout, DNS, TLS or connect error | retry; host failure |
 
 - **Retry schedule** (±20 % jitter):
@@ -1771,8 +1775,8 @@ then logged (without the address) and stored in `pending_mail`.
   deliveries: `https` only and port 443; DNS resolved first, refusing
   loopback, private (RFC 1918), link-local, CGNAT, ULA, multicast and
   unspecified addresses, then connecting to the checked address; no
-  credentials in URLs; redirects (1 for fetches, 3 for deliveries) each
-  re-checked; response max
+  credentials in URLs; fetches follow at most 1 redirect, re-checked;
+  deliveries follow none; response max
   1 MiB; fetched actors cached, refetched at most every 5 min per URL.
   `debug = true` disables the address checks and allows `http`.
 - **Clock:** the server clock must be synchronised (NTP, e.g.

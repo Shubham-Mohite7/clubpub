@@ -46,11 +46,17 @@ pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
 pub async fn app() -> TestApp {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = base_config(dir.path());
-    app_with_config(config, dir).await
+    build_app(config, dir).await
 }
 
-/// Test app with a custom configuration (`dir` must outlive the app).
-pub async fn app_with_config(config: Config, dir: TempDir) -> TestApp {
+/// Test app with a custom configuration (the database lives in
+/// `config.data_dir`; a fresh temp dir is kept alive for the app).
+pub async fn app_with_config(config: Config) -> TestApp {
+    let dir = tempfile::tempdir().expect("tempdir");
+    build_app(config, dir).await
+}
+
+async fn build_app(config: Config, dir: TempDir) -> TestApp {
     let app = clubpub::build(config).await.expect("build app");
     let state = app.federation.to_request_data().app_data().clone();
     TestApp {

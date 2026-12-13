@@ -541,11 +541,98 @@ async fn ac29_reports_from_visitors_and_flags() {
 /// first; starting with a changed `domain` aborts and leaves the database
 /// unchanged.
 ///
-/// Spec: §5.8 AC-30, §5.7.1, §5.7.5
+/// Spec: §5.8 AC-30, §5.7.1, §5.7.5, §5.3 Instance row
 #[tokio::test]
-#[ignore = "spec §5.8 AC-30 – startup order not built yet"]
 async fn ac30_startup_backup_and_domain_guard() {
-    todo!("write together with the feature (spec §5.7.1, §5.7.5)");
+    // (c) A fresh database gets no pre-migration backup.
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_owned();
+    let _app = common::app_with_config(common::base_config(&data_dir)).await;
+    assert!(
+        !data_dir.join("backups").exists(),
+        "fresh database must not get a backup"
+    );
+    // The instance row was created and synced from [instance] (§5.3).
+    let (domain, name, tz): (String, String, String) =
+        sqlx::query_as("SELECT domain, name, default_timezone FROM instance WHERE id = 1")
+            .fetch_one(&_app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(domain, "vereine.example");
+    assert_eq!(name, "Vereine im Saarland");
+    assert_eq!(tz, "Europe/Berlin");
+
+    // (b) A database migrated only to the first migration gets a backup
+    // before migration 2 runs.
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_owned();
+    let db_path = data_dir.join("clubpub.sqlite");
+    {
+        let pool = clubpub::db::connect(&db_path).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        migrator.run_to(20261212000000, &pool).await.unwrap();
+        pool.close().await;
+    }
+    let app = common::app_with_config(common::base_config(&data_dir)).await;
+    let backups: Vec<_> = std::fs::read_dir(data_dir.join("backups"))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1, "exactly one pre-migration backup");
+    let file_name = backups[0].file_name().into_string().unwrap();
+    let prefix = "pre-migrate-20261212000000-";
+    assert!(file_name.starts_with(prefix), "{file_name}");
+    assert!(file_name.ends_with(".sqlite"), "{file_name}");
+    // {timestamp} = YYYYMMDD-HHMMSS UTC (§5.7.5).
+    let timestamp = &file_name[prefix.len()..file_name.len() - ".sqlite".len()];
+    assert_eq!(timestamp.len(), 15, "{timestamp}");
+    assert_eq!(&timestamp[8..9], "-", "{timestamp}");
+    assert!(
+        timestamp
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c.is_ascii_digit() || (i == 8 && c == '-')),
+        "{timestamp}"
+    );
+    // Backup files are secret: mode 0600 on Unix (§5.7.5).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(backups[0].path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "mode 0600, got {mode:o}");
+    }
+    // Migration 2 is applied now, the instance row exists.
+    let versions: Vec<(i64,)> =
+        sqlx::query_as("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(versions.len(), 2);
+    let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(inst, 1);
+
+    // (a) A changed domain aborts with an error naming both domains and
+    // leaves the database file byte-identical.
+    let before = std::fs::read(&db_path).unwrap();
+    let mut config = common::base_config(&data_dir);
+    config.domain = "other.example".to_owned();
+    let err = match clubpub::build(config).await {
+        Ok(_) => panic!("domain change must abort"),
+        Err(err) => err,
+    };
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("vereine.example") && message.contains("other.example"),
+        "error names both domains: {message}"
+    );
+    let after = std::fs::read(&db_path).unwrap();
+    assert_eq!(before, after, "database unchanged after aborted start");
 }
 
 /// AC-31: Every mail trigger produces exactly one mail (or `pending_mail` row)

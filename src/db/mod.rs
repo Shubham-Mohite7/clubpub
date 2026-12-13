@@ -4,6 +4,7 @@
 
 pub mod actors;
 pub mod models;
+pub mod startup;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;

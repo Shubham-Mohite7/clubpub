@@ -721,7 +721,7 @@ async fn nodeinfo_open_registrations_follows_config() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = common::base_config(dir.path());
     config.instance.registration_open = false;
-    let app = common::app_with_config(config, dir).await;
+    let app = common::app_with_config(config).await;
 
     let response = app.get("/nodeinfo/2.1").await;
     assert_eq!(response.status(), StatusCode::OK);

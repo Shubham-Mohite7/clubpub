@@ -499,25 +499,34 @@ async fn collections_return_404_for_unknown_or_pending_club() {
     }
 }
 
-/// Spec: §5.2 NodeInfo [Conv] – `/.well-known/nodeinfo` links to the 2.1
-/// document on our own domain.
+/// Spec: §5.2 NodeInfo [Conv] – `/.well-known/nodeinfo` answers
+/// `Content-Type: application/json` [Conv: Mobilizon rejects other types]
+/// with two links: the 2.1 document and the FEP-2677 relay link.
 #[tokio::test]
-async fn nodeinfo_well_known_links_to_2_1_document() {
+async fn nodeinfo_well_known_links_document_and_relay() {
     let app = common::app().await;
     let response = app.get("/.well-known/nodeinfo").await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let doc = common::body_json(response).await;
-    let link = &doc["links"][0];
+    let links = doc["links"].as_array().expect("links array");
+    assert_eq!(links.len(), 2);
     assert_eq!(
-        link["rel"],
+        links[0]["rel"],
         "http://nodeinfo.diaspora.software/ns/schema/2.1"
     );
-    assert_eq!(link["href"], format!("https://{DOMAIN}/nodeinfo/2.1"));
+    assert_eq!(links[0]["href"], format!("https://{DOMAIN}/nodeinfo/2.1"));
+    // FEP-2677: the relay actor, so Mobilizon finds it.
+    assert_eq!(
+        links[1]["rel"],
+        "https://www.w3.org/ns/activitystreams#Application"
+    );
+    assert_eq!(links[1]["href"], format!("https://{DOMAIN}/relay"));
 }
 
 /// Spec: §5.2 NodeInfo 2.1 [Conv] – software name `clubpub`, version of the
-/// binary, protocol `activitypub`, `openRegistrations: false`, user count =
-/// active clubs.
+/// binary, protocol `activitypub`, `openRegistrations` = `[instance]
+/// registration_open`, user count = active clubs.
 #[tokio::test]
 async fn nodeinfo_2_1_document_shape() {
     let app = common::app().await;
@@ -532,9 +541,25 @@ async fn nodeinfo_2_1_document_shape() {
     assert_eq!(doc["software"]["name"], "clubpub");
     assert_eq!(doc["software"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(doc["protocols"], serde_json::json!(["activitypub"]));
-    assert_eq!(doc["openRegistrations"], false);
+    // registration_open defaults to true (§5.7.2).
+    assert_eq!(doc["openRegistrations"], true);
     // Only the active club counts.
     assert_eq!(doc["usage"]["users"]["total"], 1);
+}
+
+/// Spec: §5.2, §5.7.2 – `openRegistrations` follows `[instance]
+/// registration_open.
+#[tokio::test]
+async fn nodeinfo_open_registrations_follows_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = common::base_config(dir.path());
+    config.instance.registration_open = false;
+    let app = common::app_with_config(config, dir).await;
+
+    let response = app.get("/nodeinfo/2.1").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc = common::body_json(response).await;
+    assert_eq!(doc["openRegistrations"], false);
 }
 
 /// Spec: §5.2, §5.4.2 – `GET /relay` with AS2 Accept serves the relay as

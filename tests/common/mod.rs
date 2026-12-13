@@ -29,18 +29,28 @@ pub struct TestApp {
     _dir: TempDir,
 }
 
-pub async fn app() -> TestApp {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config = Config {
+/// Base configuration of a test instance (domain `vereine.example`).
+pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
+    Config {
         domain: DOMAIN.to_owned(),
         listen: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.path().to_owned(),
+        data_dir: data_dir.into(),
         admin_email: "admin@vereine.example".to_owned(),
         debug: false,
         instance: Default::default(),
         web: Default::default(),
         smtp: None,
-    };
+    }
+}
+
+pub async fn app() -> TestApp {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = base_config(dir.path());
+    app_with_config(config, dir).await
+}
+
+/// Test app with a custom configuration (`dir` must outlive the app).
+pub async fn app_with_config(config: Config, dir: TempDir) -> TestApp {
     let app = clubpub::build(config).await.expect("build app");
     let state = app.federation.to_request_data().app_data().clone();
     TestApp {

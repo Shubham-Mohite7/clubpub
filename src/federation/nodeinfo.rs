@@ -10,6 +10,8 @@ use serde::Serialize;
 
 /// `rel` of the NodeInfo 2.1 link in `/.well-known/nodeinfo` [Conv].
 const NODEINFO_2_1_REL: &str = "http://nodeinfo.diaspora.software/ns/schema/2.1";
+/// `rel` of the FEP-2677 relay link (the relay actor as `Application`).
+const FEP_2677_REL: &str = "https://www.w3.org/ns/activitystreams#Application";
 
 /// Link entry of the `/.well-known/nodeinfo` document [Conv].
 #[derive(Debug, Serialize)]
@@ -25,8 +27,8 @@ struct WellKnownNodeInfo {
 }
 
 /// NodeInfo 2.1 document [Conv]: software `clubpub` with the version of the
-/// binary, protocol `activitypub`, no open registrations, user count = active
-/// clubs.
+/// binary, protocol `activitypub`, `openRegistrations` from `[instance]
+/// registration_open`, user count = active clubs.
 ///
 /// Spec: §5.2 URL scheme
 #[derive(Debug, Serialize)]
@@ -66,23 +68,38 @@ struct Users {
     total: i64,
 }
 
-/// `GET /.well-known/nodeinfo` – link to the NodeInfo 2.1 document [Conv].
+/// `GET /.well-known/nodeinfo` – links document with `Content-Type:
+/// application/json` [Conv: Mobilizon rejects other types]: the NodeInfo
+/// 2.1 document and the FEP-2677 link to the relay actor
+/// (`https://www.w3.org/ns/activitystreams#Application` → `{base_url}/relay`).
 ///
-/// Spec: §5.2 URL scheme
+/// Spec: §5.2 URL scheme (AC-11)
 pub async fn well_known(data: FedData) -> Result<Response> {
+    let base_url = data.config.base_url();
     let doc = WellKnownNodeInfo {
-        links: vec![NodeInfoLink {
-            rel: NODEINFO_2_1_REL,
-            href: format!("{}/nodeinfo/2.1", data.config.base_url()),
-        }],
+        links: vec![
+            NodeInfoLink {
+                rel: NODEINFO_2_1_REL,
+                href: format!("{base_url}/nodeinfo/2.1"),
+            },
+            NodeInfoLink {
+                rel: FEP_2677_REL,
+                href: format!("{base_url}/relay"),
+            },
+        ],
     };
-    Ok(Json(doc).into_response())
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        Json(doc),
+    )
+        .into_response())
 }
 
-/// `GET /nodeinfo/2.1` – NodeInfo document (software `clubpub`, protocol
-/// `activitypub`, user counts) [Conv].
+/// `GET /nodeinfo/2.1` – NodeInfo document (software `clubpub`, version of
+/// the binary, protocol `activitypub`, `openRegistrations` =
+/// `[instance] registration_open`, user counts) [Conv].
 ///
-/// Spec: §5.2 URL scheme
+/// Spec: §5.2 URL scheme, §5.7.2
 pub async fn nodeinfo(data: FedData) -> Result<Response> {
     let total = count_active_clubs(&data.db).await?;
     let doc = NodeInfo {
@@ -96,7 +113,7 @@ pub async fn nodeinfo(data: FedData) -> Result<Response> {
             inbound: vec![],
             outbound: vec![],
         },
-        open_registrations: false,
+        open_registrations: data.config.instance.registration_open,
         usage: Usage {
             users: Users { total },
         },

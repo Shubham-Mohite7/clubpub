@@ -32,6 +32,7 @@ terms in the web interface stay German; route names such as `/karte.geojson`
 | 2026-12-12 | §5.7    | Configuration fields specified, `debug` for development. |
 | 2026-12-13 | all     | Translated to English; markers [Konv] → [Conv]; acceptance criteria renamed AK-xx → AC-xx. |
 | 2026-12-13 | §0.3    | Q-01 decided: RSVPs stay in Phase 2. |
+| 2026-12-13 | §5.2, §5.3 | F-01 slice 1: WebFinger answers JRD with `subject` and a `self` link (`application/activity+json`) for active actors, 404 for unknown/pending/suspended and foreign domains, relay resolvable; `followers`/`following` answer an `OrderedCollection` (`@context`, `type`, `id`, `totalItems` only) as `application/activity+json`; NodeInfo 2.1 document fields fixed (software `clubpub`, binary version, `protocols: ["activitypub"]`, `openRegistrations: false`, `usage.users.total` = active clubs); RSA 2048 key pair (PEM) is generated when an actor is created. |
 
 ### 0.3 Open questions
 
@@ -159,12 +160,12 @@ announcements that appear on a map and are federated into the Fediverse.
 | Path | Purpose |
 |---|---|
 | `GET /healthz` | Health check for reverse proxy and container: `200 OK`, body `ok`, checks the database connection |
-| `GET /.well-known/webfinger` | Resolve `acct:slug@domain`, RFC 7033 [Conv] |
-| `GET /.well-known/nodeinfo`, `/nodeinfo/2.1` | Software info [Conv] |
-| `GET /v/{slug}` | Club: HTML or AS2 JSON via content negotiation (see below) |
+| `GET /.well-known/webfinger` | Resolve `acct:slug@domain` to the actor's ap_id, RFC 7033 [Conv]. JRD (`application/jrd+json`) with `subject` and a `self` link of type `application/activity+json`; the relay (slug `relay`) is resolvable too; 404 for unknown, pending or suspended actors and foreign domains, 400 for a malformed `resource` |
+| `GET /.well-known/nodeinfo`, `/nodeinfo/2.1` | Software info [Conv]. The 2.1 document: software name `clubpub`, version of the binary, `protocols: ["activitypub"]`, `openRegistrations: false`, `usage.users.total` = number of active clubs |
+| `GET /v/{slug}` | Club: HTML or AS2 JSON via content negotiation (see below); 404 unless the club is `active` |
 | `POST /v/{slug}/inbox` | Club inbox [Spec] |
 | `GET /v/{slug}/outbox` | Outbox as `OrderedCollection`, paged [Spec] |
-| `GET /v/{slug}/followers`, `/following` | Only `totalItems`, no list (privacy) |
+| `GET /v/{slug}/followers`, `/following` | `OrderedCollection` (`@context`, `type`, `id`, `totalItems` only, no list – privacy) as `application/activity+json`; `following` is always 0; 404 unless the club is `active` |
 | `POST /inbox` | Shared inbox [Spec 7.1.3] |
 | `GET /relay`, `POST /relay/inbox` | Relay actor for Mobilizon instances [Conv] |
 | `GET /e/{uuid}`, `GET /n/{uuid}` | Event or announcement, HTML or AS2 |
@@ -203,6 +204,11 @@ Mapping to the former German names: `vereine` → `actor` (kind `group`),
 `remote_actors` → `remote_actor`, `follower` → `follower`, `posteingang` →
 `inbox_item`, `zustellungen` → `delivery_job`, `meldungen` → `report`,
 `domain_blocks` → `domain_block`.
+
+When an actor is created, an RSA 2048 key pair in PEM format (PKCS#8
+private key, SPKI public key) is generated and stored in `private_key_pem` /
+`public_key_pem`; it is used for HTTP Signatures (§5.5) [Conv]. The `ap_id`
+of a club is `{base_url}/v/{slug}`, of the relay `{base_url}/relay`.
 
 ### 5.4 Outgoing objects
 

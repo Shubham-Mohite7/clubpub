@@ -1,0 +1,31 @@
+# Documentation
+
+ClubPub is developed **spec first**: behaviour is written down before it is
+built, and every acceptance criterion has a test.
+
+| Document | Purpose |
+|---|---|
+| [`spec.md`](spec.md) | The specification. Single source of truth for behaviour, data model, protocol details and operations. Sections are referenced from code (`Spec: §5.5`). |
+| [`tasks.md`](tasks.md) | Task list with status, ordered by the pilot plan. |
+| [`adr/`](adr/) | Architecture Decision Records: context, decision and consequences of each significant choice. |
+| [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
+| [`images/`](images/) | Screenshots of the demo. |
+
+## Reading the spec
+
+A good path through [`spec.md`](spec.md):
+
+1. **§1 Summary** and **§4 Features** – what ClubPub is and what the pilot and the MVP contain.
+2. **§5.2 URL scheme** – every endpoint at a glance.
+3. **§5.4 Outgoing objects** – what a club, an event and an announcement look like in ActivityPub, and why (Mastodon shows only `name`, `summary` and `url` of an event).
+4. **§5.5 Incoming activities** and **§5.6 Delivery** – the federation core.
+5. **§5.8 Acceptance criteria** – how "done" is checked.
+
+Markers: **[Spec]** is W3C ActivityPub/Activity Streams behaviour, **[Conv]**
+a Mastodon or Mobilizon convention needed for interoperability, **[FEP-xxxx]**
+a Fediverse Enhancement Proposal.
+
+## Changing the spec
+
+Every change gets a row in the change log (§0.2). Open questions are listed in
+§0.3. Larger decisions get an ADR.

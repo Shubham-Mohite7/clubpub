@@ -7,10 +7,16 @@ Last updated: 2026-12-13 · Author: Andreas
 > Imported from the Claude Docs document "Vereine im Fediverse: Tech-Stack und
 > MVP-Spezifikation"; from now on changes are made only here and recorded in §0.2.
 
-Terminology: a *club* is a German *Verein* (registered association). ClubPub is
-the **backend**: ActivityPub server, JSON API and feeds. The web interface is a
-separate project (§5.10, ADR 0009). User-facing terms stay German; route names
-such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
+Terminology: a *club* is any local association (German *Verein*, French
+*association*, …). ClubPub is the **backend**: ActivityPub server, JSON API and
+feeds. The web interface is a separate project (§5.10, ADR 0009).
+
+**Region and language neutrality (§5.14, ADR 0017):** the core contains no
+hard-coded country, region, language, time zone or law. These come from the
+configuration and from bundled locales. The first deployment – the pilot,
+§4.1 – runs in the Saarland, Germany, with German texts; examples in this
+spec (`Vereine im Saarland`, `Europe/Berlin`, German date lines) show that
+deployment's configuration, not built-in behaviour.
 
 ## 0. About this document
 
@@ -59,6 +65,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §4.1, §5.7.1, §0.3 | **Pilot milestone** before the full MVP: federation, events, announcements, feeds, map, minimal club API and reference UI; clubs and moderation via CLI; self-registration, mails, inbox view, reactions, reports and admin API follow in the MVP. New CLI commands `club …` and `domain-block …`; Q-10. |
 | 2026-12-13 | §5.5.4, §5.6, §5.12 | After review of slice P1: inbound signatures verified by ClubPub itself; deliveries follow no redirects (`3xx` = failed), check the inbox URL against the SSRF rules before each attempt, and use the schedule when `Retry-After` is missing. |
 | 2026-12-13 | §5.9.1, §5.9.3, §5.9.4 | Clarified after slice P4: `limit` above the maximum is clamped; `from` alone means 90 days; `upcoming_event_count` excludes cancelled events; source of `X-WR-CALDESC`. |
+| 2026-12-13 | all, §5.14 | **Revision 4: region- and language-neutral core** (ADR 0017). Locales `en` and `de` bundled, selected by `[instance] language` (default `en`); neutral defaults (timezone `UTC`, no region, country, bounding box or postal-code rule); feed routes in English (`/map.geojson`, `/events.ics`, `/events.rss`); `[web]` defaults in English; `legal_form` `registered`/`unregistered`; self-declaration from a file; German law moved to §5.13.1 as an example jurisdiction. The Saarland pilot keeps German via configuration. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -73,7 +80,8 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
   signed inbound request).
 - **Q-04 Filter parameters.** *Decided 2026-12-13:* English query parameters
   `category`, `place`, `from`, `to`, `limit` for feeds and the API (§5.9.1).
-  They are an API contract, like the JSON API (§5.10); route names stay German.
+  They are an API contract, like the JSON API (§5.10). Since revision 4,
+  route names are English too (§5.14).
 - **Q-05 Web UI stack.** Open. The MVP ships a simple static reference UI
   (HTML, CSS, a little JavaScript, MapLibre) in its own repository; the
   long-term stack is decided later (ADR 0009).
@@ -81,7 +89,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
   association) determines the Impressum data (§5.13). Legal texts need review
   by a lawyer.
 - **Q-07 Category list.** The list in §5.9.6 is a proposal; check it with a
-  few Saarland clubs before the first release.
+  few clubs of the pilot region before the first release.
 - **Q-08 Interoperability test environment.** *Approach decided 2026-12-13:*
   automated tests with fake servers in CI, plus a manual protocol (§5.8.1) per
   release against a staging instance on a public domain, a real Mastodon
@@ -149,8 +157,8 @@ the comparison as rationale.
   embedded or run as is (ADR 0009).
 - **Web UI:** separate repository and deployment (ADR 0009, Q-05). The MVP
   reference UI is static HTML/CSS/JS with MapLibre GL JS and a self-hosted
-  PMTiles file covering only the Saarland; both are served by the reverse
-  proxy, not by the backend.
+  PMTiles file covering only the instance region (pilot: Saarland); both are
+  served by the reverse proxy, not by the backend.
 - **Delivery format:** one static binary (musl). No embedded static files.
 
 ## 3. Performance
@@ -178,7 +186,7 @@ The figures are estimates, not measurements. A load test belongs in the pilot.
 | F-01 Club as Group actor, followable from Mastodon and Mobilizon | Yes | | |
 | F-02 Events (Event per FEP-8a8e, Mobilizon-compatible) | Yes | | |
 | F-03 Announcements (Note) | Yes | | |
-| F-04 Map and list with filters (category, place, date) – data via `/karte.geojson` and the API | Yes | | |
+| F-04 Map and list with filters (category, place, date) – data via `/map.geojson` and the API | Yes | | |
 | F-05 iCal and RSS feed per club and global | Yes | | |
 | F-06 Inbox for mentions and replies (read-only) | Yes | | |
 | F-07 Club registration with self-declaration, approval by admin | Yes | | |
@@ -281,9 +289,9 @@ belongs to the web UI; the reverse proxy routes accordingly (§5.7.4).
 
 | Path | Purpose |
 |---|---|
-| `GET /karte.geojson` | Clubs and upcoming events for the map |
-| `GET /termine.ics`, `GET /v/{slug}.ics` | iCal feeds, global and per club |
-| `GET /termine.rss`, `GET /v/{slug}.rss` | RSS feeds, global and per club |
+| `GET /map.geojson` | Clubs and upcoming events for the map |
+| `GET /events.ics`, `GET /v/{slug}.ics` | iCal feeds, global and per club |
+| `GET /events.rss`, `GET /v/{slug}.rss` | RSS feeds, global and per club |
 
 **API** (§5.10): `GET|POST|PATCH|PUT|DELETE /api/v1/…`, OpenAPI at
 `GET /api/v1/openapi.json`.
@@ -324,8 +332,8 @@ a later migration.
 
 | Table | Columns | Migration |
 |---|---|---|
-| `instance` | id (always 1), domain, name, description, default_timezone (default `Europe/Berlin`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
-| `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`ev`, `nev`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
+| `instance` | id (always 1), domain, name, description, default_timezone (from `[instance] timezone`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
+| `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`registered`, `unregistered`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
 | `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, previous_start_time, federate_after, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
 | `note` | uuid, actor_id, content, published, updated, deleted, likes_count, announces_count | new |
 | `follower` | id, local_actor_id (club or relay), remote_actor_id (URI), inbox, shared_inbox, follow_activity_id, created_at; unique (local_actor_id, remote_actor_id) | 1 (+ columns new) |
@@ -347,8 +355,9 @@ a later migration.
 **Slugs** (club `actor.slug`): 3–40 characters of `[a-z0-9-]`, starting with a
 letter, no trailing or double hyphen; unique; immutable. Reserved and refused
 at registration: `relay admin api inbox outbox static tiles healthz nodeinfo
-well-known karte termine vereine verein termin mitteilung konto anmelden
-abmelden registrieren impressum datenschutz nutzungsregeln ueber e n v`. A rejected slug is
+well-known map events clubs notes login logout register e n v`, plus the
+first path segment of every `[web]` template (e.g. `verein`, `termin`,
+`anmelden` in the pilot), so a slug never collides with a UI route. A rejected slug is
 released 30 days after rejection; the slug of a deleted club is never reused
 (the row stays with status `deleted`).
 
@@ -559,21 +568,21 @@ software that shows `content` (Mobilizon, Akkoma, Friendica). Misskey and
 Akkoma show `summary` as a content warning; that is accepted, because the
 warning text is then the date/place line.
 
-**Date/place line** (German, formatted in `timezone`, weekday abbreviations
-Mo Di Mi Do Fr Sa So):
+**Date/place line** (in the instance language, §5.14; formatted in the
+event's `timezone`). The bundled locales:
 
-| Case | `📅` line |
-|---|---|
-| Same day, with end | `Sa, 12.06.2027, 14:00–18:00 Uhr` |
-| No end time | `Sa, 12.06.2027, 14:00 Uhr` |
-| All day | `Sa, 12.06.2027 (ganztägig)` |
-| Several days | `Sa, 12.06. – So, 13.06.2027` |
+| Case | `en` | `de` |
+|---|---|---|
+| Same day, with end | `Sat, 12 Jun 2027, 14:00–18:00` | `Sa, 12.06.2027, 14:00–18:00 Uhr` |
+| No end time | `Sat, 12 Jun 2027, 14:00` | `Sa, 12.06.2027, 14:00 Uhr` |
+| All day | `Sat, 12 Jun 2027 (all day)` | `Sa, 12.06.2027 (ganztägig)` |
+| Several days | `Sat, 12 Jun – Sun, 13 Jun 2027` | `Sa, 12.06. – So, 13.06.2027` |
 
 `📍` line: `location_name, street, postal_code locality` without empty parts;
 fallback to the club address (§5.9.2). A cancelled or postponed event gets a
-first line `❌ Abgesagt` or `⏳ Verschoben` in `summary` and `content`; a
-postponed event with `previous_start_time` reads
-`⏳ Verschoben (bisher: Sa, 12.06.2027, 14:00 Uhr)`.
+first line in `summary` and `content`: `en` `❌ Cancelled` / `⏳ Postponed
+(was: Sat, 12 Jun 2027, 14:00)`, `de` `❌ Abgesagt` / `⏳ Verschoben (bisher:
+Sa, 12.06.2027, 14:00 Uhr)`.
 
 **Postponing [FEP-8a8e]:** when an already published event gets a new
 `start_time`, the old value is stored in `previous_start_time` (only the first
@@ -611,24 +620,24 @@ time; later moves keep the originally announced start) and the status becomes
 | `actor.ap_id` of `event.actor_id` | `attributedTo` | Mobilizon: the Group is organizer and owner [Conv: Mobilizon] |
 | `event.name` | `name` | see rules |
 | date/place line | `summary` | HTML |
-| date/place line + `event.content` | `content`, `contentMap.de`, `mediaType: text/html` | sanitized |
+| date/place line + `event.content` | `content`, `contentMap.{language}`, `mediaType: text/html` | sanitized; `{language}` = `[instance] language` |
 | `event.start_time`, `end_time`, `timezone`, `all_day` | `startTime`, `endTime`, `timezone`, `isAllDayEvent` | see rules |
 | `event.status` `scheduled` | `status` = `ical:status` = `CONFIRMED`, `eventStatus: EventScheduled` | |
 | `event.status` `cancelled` | `CANCELLED`, `EventCancelled` | |
 | `event.status` `postponed` | `TENTATIVE`, `EventPostponed` | Mobilizon has no "postponed" |
 | `event.category` or club `category` | `category` = Mobilizon id (§5.9.6) | upper case |
 | `event.location_name`, `street`, `postal_code`, `locality` | `location.name`, `location.address.*` | fallback to the club address |
-| `[instance]` region and country (§5.7.2) | `addressRegion`, `addressCountry` | `Saarland`, `DE` |
+| `[instance]` region and country (§5.7.2) | `addressRegion`, `addressCountry` | omitted when not configured (pilot: `Saarland`, `DE`) |
 | `event.lat`, `lon` | `location.latitude`, `longitude` | floats; omitted if unknown |
 | `event.published`, `updated` | `published`, `updated` | |
-| constants | `joinMode: external`, `anonymousParticipationEnabled: false`, `repliesModerationOption: allow_all`, `commentsEnabled: true`, `isOnline: false`, `draft: false`, `inLanguage: de`, `sensitive: false`, `tag: []` | |
+| constants | `joinMode: external`, `anonymousParticipationEnabled: false`, `repliesModerationOption: allow_all`, `commentsEnabled: true`, `isOnline: false`, `draft: false`, `inLanguage` = `[instance] language`, `sensitive: false`, `tag: []` | |
 
 Replies from Mobilizon comments and Mastodon land in the club inbox (§5.5.2).
 
 #### 5.4.4 Announcement (`Note`)
 
 `type: Note`, `id = {base_url}/n/{uuid}`, `url` = web UI announcement URL,
-`attributedTo` = club, `content` and `contentMap.de` (max 500 characters of
+`attributedTo` = club, `content` and `contentMap.{language}` (max 500 characters of
 text, §5.11.4), `published`, `updated`, `sensitive: false`, `to: [Public]`,
 `cc: [club followers]`. No `summary` (Mastodon would show it as a content
 warning on a Note).
@@ -876,7 +885,7 @@ ignored (no secure mode in the MVP).
     `email_verified_at` to now, no mail);
   - `clubpub admin reset-password <email>` (prints a one-time reset link);
   - `clubpub club create <slug> --name <name> --email <email> [--category
-    <slug>] [--legal-form ev|nev] [--register-nr …] [--register-court …]`:
+    <slug>] [--legal-form registered|unregistered] [--register-nr …] [--register-court …]`:
     creates an `active` club with key pair and account, prompts for the
     password, sets `email_verified_at` to now (pilot, §4.1; in the MVP the
     normal way is registration, §5.11.1);
@@ -910,26 +919,29 @@ data_dir = "./data"            # contains clubpub.sqlite
 admin_email = "admin@vereine.example"   # notification address
 debug = false                  # http and localhost federation, no SSRF check; development only
 
-[instance]                     # optional, defaults shown
-name = "Vereine im Saarland"
+[instance]                     # optional, defaults shown (§5.14: no region built in)
+name = "ClubPub"
 description = ""               # shown by the UI, NodeInfo metadata
-region = "Saarland"            # addressRegion (§5.4.3)
-country = "DE"                 # addressCountry
-timezone = "Europe/Berlin"
+language = "en"                # locale of server-generated text: "en" or "de" (§5.14)
+timezone = "UTC"               # default event time zone (IANA)
 registration_open = true
-bbox = [6.35, 49.1, 7.41, 49.64]   # [min_lon, min_lat, max_lon, max_lat], §5.11.6
+# region = "Saarland"          # optional: addressRegion (§5.4.3)
+# country = "DE"               # optional: addressCountry, ISO 3166-1 alpha-2
+# bbox = [6.35, 49.1, 7.41, 49.64]   # optional: [min_lon, min_lat, max_lon, max_lat]; no location check without it (§5.11.6)
+# postal_code_pattern = "^[0-9]{5}$" # optional regex for postal codes; without it any 1–16 characters
 
 [web]                          # web UI URLs for `url`, 303 redirects, mails
 base_url = "https://vereine.example"   # scheme://domain only, no path or trailing slash (§5.3)
-club = "/verein/{slug}"
-event = "/termin/{uuid}"
-note = "/mitteilung/{uuid}"
-verify_email = "/registrieren/bestaetigen?token={token}"
-reset_password = "/passwort-zuruecksetzen?token={token}"
-login = "/anmelden"
-forgot_password = "/passwort-vergessen"
-admin_club = "/admin/vereine/{id}"
-admin_reports = "/admin/meldungen"
+club = "/clubs/{slug}"
+event = "/events/{uuid}"
+note = "/notes/{uuid}"
+verify_email = "/verify-email?token={token}"
+reset_password = "/reset-password?token={token}"
+login = "/login"
+forgot_password = "/forgot-password"
+admin_club = "/admin/clubs/{id}"
+admin_reports = "/admin/reports"
+# The German pilot UI sets e.g. club = "/verein/{slug}", event = "/termin/{uuid}".
 
 [smtp]                         # optional (§5.11.1)
 host = "..."
@@ -944,6 +956,7 @@ operator_address = "..."
 operator_email = "..."
 operator_representative = ""   # for associations
 terms_path = "terms.md"       # terms of use, relative to data_dir (§5.13)
+declaration_path = "declaration.md"   # optional self-declaration text (§5.11.1); built-in locale text if absent
 
 [limits]                       # optional, defaults shown
 delivery_concurrency = 16
@@ -998,7 +1011,7 @@ vereine.example {
             roll_keep_for 168h
         }
     }
-    @backend path /healthz /.well-known/* /nodeinfo/* /api/* /inbox /relay /relay/* /v/* /e/* /n/* /karte.geojson /termine.ics /termine.rss
+    @backend path /healthz /.well-known/* /nodeinfo/* /api/* /inbox /relay /relay/* /v/* /e/* /n/* /map.geojson /events.ics /events.rss
     handle @backend {
         reverse_proxy 127.0.0.1:8080
     }
@@ -1077,7 +1090,7 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
 
 **Feeds and map**
 
-- **AC-07** `/karte.geojson` contains all active clubs with coordinates and the
+- **AC-07** `/map.geojson` contains all active clubs with coordinates and the
   upcoming events, and filters by `category`, `place`, `from` and `to`;
   pending, suspended and cancelled entries never appear.
 - **AC-08** The iCal feed can be subscribed to in a calendar: it is valid
@@ -1161,13 +1174,13 @@ needs public DNS and certificates; a small staging VM is simpler.
 
 #### 5.9.1 Common query parameters
 
-For `/karte.geojson`, `/termine.ics`, `/v/{slug}.ics`, `/termine.rss`,
+For `/map.geojson`, `/events.ics`, `/v/{slug}.ics`, `/events.rss`,
 `/v/{slug}.rss` and the API lists (§5.10):
 
 | Parameter | Format | Default | Meaning |
 |---|---|---|---|
 | `category` | §5.9.6 slugs, comma-separated (repeats allowed) | all | Events match their effective category (event's, else club's); clubs their own |
-| `place` | text, max 100 characters | – | Case-insensitive match on `locality`, or exact match on a 5-digit `postal_code`; events fall back to the club's |
+| `place` | text, max 100 characters | – | Case-insensitive match on `locality`, or exact match on `postal_code`; events fall back to the club's |
 | `from` | `YYYY-MM-DD`, a day in the instance timezone | today | Event still running at 00:00 of that day or later |
 | `to` | `YYYY-MM-DD`, inclusive | `from` + 90 days (also when only `from` is given); without both parameters the endpoint default window applies | Event starts before 00:00 of the following day |
 | `limit` | integer ≥ 1 | per endpoint | Maximum number of events; values above the endpoint maximum are clamped to it, `0` or negative → `400` |
@@ -1175,7 +1188,7 @@ For `/karte.geojson`, `/termine.ics`, `/v/{slug}.ics`, `/termine.rss`,
 Unknown parameters are ignored. Unknown category, malformed date, `to < from`
 or an explicitly given window (`from`/`to`) over 366 days → `400` with a
 plain-text reason; endpoint default windows are exempt. Dates never remove
-clubs from `/karte.geojson`. For `/api/v1` lists the same parameters apply
+clubs from `/map.geojson`. For `/api/v1` lists the same parameters apply
 except `limit` (paging uses `page`/`per_page`), and errors are JSON `400
 invalid_parameter` with `fields` (§5.10.1).
 
@@ -1189,7 +1202,7 @@ invalid_parameter` with `fields` (§5.10.1).
 - An event without own coordinates or address uses the club's at read time
   (never copied into the row).
 
-#### 5.9.3 `GET /karte.geojson`
+#### 5.9.3 `GET /map.geojson`
 
 - `Content-Type: application/geo+json; charset=utf-8` (RFC 7946), a
   `FeatureCollection` of `Point` features, coordinates `[lon, lat]` in WGS 84
@@ -1207,12 +1220,12 @@ invalid_parameter` with `fields` (§5.10.1).
 - Order: events by `start_time`, then `uuid`; clubs by `slug`.
 - `Cache-Control: public, max-age=60`, strong `ETag`, `304` on `If-None-Match`.
 
-#### 5.9.4 iCal: `GET /termine.ics`, `GET /v/{slug}.ics` (RFC 5545)
+#### 5.9.4 iCal: `GET /events.ics`, `GET /v/{slug}.ics` (RFC 5545)
 
 - `Content-Type: text/calendar; charset=utf-8`, no `Content-Disposition:
   attachment`. `Cache-Control: public, max-age=300`, `ETag`. CRLF line ends,
   lines folded at 75 octets, TEXT values escaped.
-- Calendar: `VERSION:2.0`, `PRODID:-//ClubPub//{domain}//DE`,
+- Calendar: `VERSION:2.0`, `PRODID:-//ClubPub//{domain}//{LANGUAGE}` (upper-case instance language),
   `CALSCALE:GREGORIAN`, `METHOD:PUBLISH`, `X-WR-CALNAME` (club or instance
   name), `X-WR-CALDESC` (instance description for the global feed, club summary as
   plain text for a club feed), `X-WR-TIMEZONE:{[instance] timezone}`,
@@ -1223,14 +1236,14 @@ invalid_parameter` with `fields` (§5.10.1).
   `updated` or `published`; `SEQUENCE` = `event.sequence`; `SUMMARY` = name;
   `DESCRIPTION` = plain text of `content` plus the web UI URL; `URL`;
   `LOCATION` = `location_name, street, postal_code locality`; `GEO` only for
-  the event's own coordinates; `CATEGORIES` = German label; `STATUS` =
+  the event's own coordinates; `CATEGORIES` = category label in the instance language; `STATUS` =
   `CONFIRMED`, `CANCELLED`, or `TENTATIVE` for postponed.
 - Timed events in UTC (`DTSTART:…Z`), no VTIMEZONE; `DTEND` omitted without
   `end_time`. All-day events: `DTSTART;VALUE=DATE` and `DTEND;VALUE=DATE`
   (exclusive) in the event's timezone.
 - Deleted events are omitted; cancelled events stay until they leave the window.
 
-#### 5.9.5 RSS: `GET /termine.rss`, `GET /v/{slug}.rss`
+#### 5.9.5 RSS: `GET /events.rss`, `GET /v/{slug}.rss`
 
 RSS 2.0, `Content-Type: application/rss+xml; charset=utf-8`. Items are events
 and notes, newest `published` first, 50 items (`limit` maximum 100),
@@ -1238,32 +1251,34 @@ cancelled and deleted items omitted. No date window by default; `from`/`to`
 apply only when given and filter events by the event window. Notes ignore
 dates and are filtered by `category` and `place` of their club. Item: `guid isPermaLink="false"`
 = object id; `link` = web UI URL; `pubDate` = `published` (RFC 822); `title`
-= `12.06.2027 – Sommerfest` for events, the first 80 characters for notes;
-`description` = escaped content; `category` = German label. Channel: `title`,
-`link`, `description`, `language` `de`, `lastBuildDate`, `atom:link rel=self`,
+= date and name for events (`en` `12 Jun 2027 – Summer fair`, `de`
+`12.06.2027 – Sommerfest`), the first 80 characters for notes; `description` =
+escaped content; `category` = label in the instance language. Channel:
+`title`, `link`, `description`, `language` = instance language,
+`lastBuildDate`, `atom:link rel=self`,
 `ttl` 60. `Cache-Control: public, max-age=300`, `ETag`, `Last-Modified`.
 
 #### 5.9.6 Categories
 
-A fixed list in code (Rust enum). A club has one category; an event inherits
-it unless it sets its own. Output to Mobilizon uses the upper-case id
+A fixed list in code (Rust enum) with labels per locale (§5.14). A club has
+one category; an event inherits it unless it sets its own. Output to Mobilizon uses the upper-case id
 [Conv: Mobilizon `categories.ex`]. The list is to be checked with clubs (Q-07).
 
-| Slug | German label | Mobilizon id |
-|---|---|---|
-| `sports` | Sport | `SPORTS` |
-| `music` | Musik | `MUSIC` |
-| `culture` | Kultur & Theater | `PERFORMING_VISUAL_ARTS` |
-| `fire_rescue` | Feuerwehr & Rettung | `COMMUNITY` |
-| `social` | Soziales & Gesundheit | `CAUSES` |
-| `nature` | Natur & Umwelt | `OUTDOORS_ADVENTURE` |
-| `heritage` | Heimat & Brauchtum | `LANGUAGE_CULTURE` |
-| `church` | Kirche & Religion | `SPIRITUALITY_RELIGION_BELIEFS` |
-| `youth_family` | Jugend & Familie | `FAMILY_EDUCATION` |
-| `education` | Bildung & Wissenschaft | `LEARNING` |
-| `hobby` | Hobby & Freizeit | `GAMES` |
-| `politics` | Politik & Bürgerinitiativen | `MOVEMENTS_POLITICS` |
-| `other` | Sonstiges | `MEETING` |
+| Slug | `en` label | `de` label | Mobilizon id |
+|---|---|---|---|
+| `sports` | Sports | Sport | `SPORTS` |
+| `music` | Music | Musik | `MUSIC` |
+| `culture` | Culture & theatre | Kultur & Theater | `PERFORMING_VISUAL_ARTS` |
+| `fire_rescue` | Fire & rescue | Feuerwehr & Rettung | `COMMUNITY` |
+| `social` | Social & health | Soziales & Gesundheit | `CAUSES` |
+| `nature` | Nature & environment | Natur & Umwelt | `OUTDOORS_ADVENTURE` |
+| `heritage` | Heritage & traditions | Heimat & Brauchtum | `LANGUAGE_CULTURE` |
+| `church` | Church & faith | Kirche & Religion | `SPIRITUALITY_RELIGION_BELIEFS` |
+| `youth_family` | Youth & family | Jugend & Familie | `FAMILY_EDUCATION` |
+| `education` | Education & science | Bildung & Wissenschaft | `LEARNING` |
+| `hobby` | Hobbies & leisure | Hobby & Freizeit | `GAMES` |
+| `politics` | Politics & civic action | Politik & Bürgerinitiativen | `MOVEMENTS_POLITICS` |
+| `other` | Other | Sonstiges | `MEETING` |
 
 ### 5.10 Client API
 
@@ -1281,7 +1296,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 - Errors: `{"error": "<code>", "message": "<English text>", "fields":
   {"<field>": "<code>"}}` with `400` (malformed), `401` (no session), `403`
   (forbidden, CSRF), `404`, `409` (conflict, e.g. slug taken), `410`, `422`
-  (validation), `429` (with `Retry-After`). The UI translates codes into German.
+  (validation), `429` (with `Retry-After`). The UI translates codes into its language.
 - Lists: `page` (from 1) and `per_page` (default 20, max 100); response
   `{"items": […], "page", "per_page", "total"}`.
 - Search `q`: 2–100 characters, case-insensitive substring match (SQLite
@@ -1371,7 +1386,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 Any UI may be used. The reference UI, and any UI on a public instance, must:
 serve the pages named in `[web]`; show `/impressum` and `/datenschutz` with
 data from `GET /api/v1/instance` (§5.13); load no external resources;
-meet WCAG 2.1 AA (BITV 2.0 as the German reference); offer every function
+meet WCAG 2.1 AA (in Germany: BITV 2.0); offer every function
 except the map without JavaScript where feasible, and offer the event list as
 the equivalent of the map.
 
@@ -1389,7 +1404,7 @@ UTC), `url`. `?` marks optional fields (may be absent or `null`).
 | `Address` | `street?`, `postal_code?` (5 digits), `locality?` |
 | `Location` | `lat` (float), `lon` (float) – both or none (§5.11.6) |
 | `ClubRef` | `slug`, `name`, `url` (web UI), `handle` (`@slug@domain`) |
-| `Category` | `slug`, `label` (German), `mobilizon_id` |
+| `Category` | `slug`, `label` (instance language), `mobilizon_id` |
 | `Page<T>` | `items: [T]`, `page`, `per_page`, `total` |
 
 **Club**
@@ -1402,7 +1417,7 @@ UTC), `url`. `?` marks optional fields (may be absent or `null`).
 | `ap_id`, `url` | backend id, web UI URL |
 | `summary_html` | generated HTML (§5.11.4) |
 | `category` | slug, always set |
-| `legal_form` | `ev` or `nev` |
+| `legal_form` | `registered` or `unregistered` |
 | `register_nr?`, `register_court?`, `website?` | |
 | `address` (`Address`), `location?` (`Location`) | |
 | `follower_count`, `upcoming_event_count` | |
@@ -1562,24 +1577,31 @@ Field codes: `required`, `too_short`, `too_long`, `invalid_format`,
 
 #### 5.11.1 Registration and approval (F-07)
 
-Fields: club name (max 100), slug (§5.3), legal form (`ev`, `nev`), register
-number and court (required for `ev`), category, street, postal code, locality,
+Fields: club name (max 100), slug (§5.3), legal form (`registered`,
+`unregistered`), registration number and registry (required for
+`registered`; e.g. Vereinsregister number and court in Germany), category, street, postal code, locality,
 website (optional, `https` only), contact email (also the login), password,
 self-declaration (required), honeypot field.
 
-Self-declaration (stored verbatim with version and time in `account`):
-„Wir sind ein Verein mit Sitz im Saarland. Ich bin berechtigt, den Verein im
-Internet zu vertreten. Die Angaben sind richtig. Der Verein verfolgt keine
-verfassungsfeindlichen oder strafbaren Zwecke und akzeptiert die
-Nutzungsregeln. Die eingegebenen Kontaktdaten dürfen veröffentlicht werden.“ The rules it
-refers to are the terms of use (§5.13).
+Self-declaration (stored verbatim with version and time in `account`): text
+file at `[legal] declaration_path`, written by the operator for their region
+and jurisdiction; its version is the first 12 hex digits of its SHA-256, like
+the terms of use (§5.13). Without the file, the built-in text of the instance
+locale is used: `en` „We are a club. I am authorised to represent it online.
+The details are correct. The club accepts the terms of use, and the contact
+details may be published.“ The Saarland pilot uses: „Wir sind ein Verein mit
+Sitz im Saarland. Ich bin berechtigt, den Verein im Internet zu vertreten. Die
+Angaben sind richtig. Der Verein verfolgt keine verfassungsfeindlichen oder
+strafbaren Zwecke und akzeptiert die Nutzungsregeln. Die eingegebenen
+Kontaktdaten dürfen veröffentlicht werden.“
 
 Flow:
 
 1. `register` creates `actor` (status `pending`, key pair generated) and
    `account`, and sends a verification mail (token valid 24 h). Pending clubs
-   are invisible everywhere (AC-19). Postal codes outside `66xxx` are flagged
-   for the admin, not refused.
+   are invisible everywhere (AC-19). Addresses that do not match `[instance]
+   postal_code_pattern`, or coordinates outside `bbox`, are flagged for the
+   admin, not refused.
 2. Verification sets `email_verified_at` and notifies `admin_email`.
    Unverified registrations are deleted after 3 days. At most 50 verified
    pending clubs; further registrations get `429`.
@@ -1703,11 +1725,13 @@ description 5000, announcement 500, club summary 500 characters.
 
 #### 5.11.7 Mails
 
-Plain-text mails (UTF-8), German, formal address („Sie“), sent via `[smtp]`
+Plain-text mails (UTF-8) in the instance language (§5.14), sent via `[smtp]`
 or stored in `pending_mail` (§5.11.1). Sender `[smtp] from`. Links are built
-from `[web]`. Texts live in the backend (one template per mail, compiled into
-the binary); a UI cannot change them. Placeholders in `{…}`; `{instance}` is
-`[instance] name`.
+from `[web]`. Texts live in the backend's locales (one template per mail and
+language, compiled into the binary); a UI cannot change them. Placeholders in
+`{…}`; `{instance}` is `[instance] name`. The subjects and bodies below are the
+`de` locale (formal address „Sie“); the `en` locale has the same mails,
+placeholders and structure in English.
 
 | ID | Trigger | Recipient | Subject |
 |---|---|---|---|
@@ -1795,6 +1819,14 @@ then logged (without the address) and stored in `pending_mail`.
 
 *Not legal advice; the texts need review by a lawyer (Q-06).*
 
+The core is jurisdiction-neutral: it stores operator data (`[legal]`), serves
+the operator's terms of use and self-declaration files, keeps the retention
+periods below, and offers deletion and export. Which pages a web UI must show,
+and what they must say, depends on where the instance runs. §5.13.1 describes
+Germany, where the pilot runs.
+
+#### 5.13.1 Example jurisdiction: Germany (pilot)
+
 - **Impressum** (§5 DDG) for the operator, from `[legal]`, shown by the web UI
   at `/impressum` and linked from every page. Club pages show the club's name,
   register number and court; they need no own Impressum while they are hosted
@@ -1806,6 +1838,8 @@ then logged (without the address) and stored in `pending_mail`.
   Saarland), cookie statement.
 - **Cookies:** only the session cookie after login, strictly necessary under
   §25(2) no. 2 TDDDG – no consent banner. Anonymous visitors get no cookie.
+#### 5.13.2 Retention, deletion, export (all jurisdictions)
+
 - **Retention:**
 
 | Data | Where | Retention |
@@ -1834,11 +1868,12 @@ then logged (without the address) and stored in `pending_mail`.
   events and notes including past ones (plain-text source and generated HTML),
   the follower count and the inbox items. Follower URIs are not exported
   (third-party data); deleted objects are not included.
-- **Terms of use („Nutzungsregeln“):** text file at `[legal] terms_path`
-  (Markdown, German), maintained by the operator; required unless
+- **Terms of use** (pilot: „Nutzungsregeln“): text file at `[legal]
+  terms_path` (Markdown, in the instance language), maintained by the
+  operator; required unless
   `debug = true`. Its version is the first 12 hex digits of its SHA-256; the
   API serves `{version, text}` at `GET /api/v1/terms`, and the reference UI
-  shows it at `/nutzungsregeln`. Registration stores the accepted version
+  shows it at a page of its choice (pilot: `/nutzungsregeln`). Registration stores the accepted version
   (`account.declaration_version`); a request with an outdated version gets
   `422` (`fields.declaration_version = "outdated"`). When the file changes,
   existing clubs are not asked again in the MVP; the operator informs them by
@@ -1848,6 +1883,42 @@ then logged (without the address) and stored in `pending_mail`.
   servers, moderation rights of the operator (suspend, delete), contact for
   complaints, and the operator's liability limits. A template ships as
   `docs/terms.example.md` (to be reviewed by a lawyer, Q-06).
+
+### 5.14 Region and language neutrality
+
+ClubPub runs anywhere; the Saarland is its first deployment. Rules for the
+core (ADR 0017):
+
+- **No hard-coded region, country, language, time zone or law** in code
+  outside the locale modules. Tests that need a region use explicit
+  configuration.
+- **Configuration** (§5.7.2) provides what differs per instance: `[instance]
+  language`, `timezone`, optional `region`, `country`, `bbox` and
+  `postal_code_pattern`; `[web]` path templates; `[legal]` operator data,
+  terms of use and self-declaration files. Defaults are neutral: language
+  `en`, timezone `UTC`, no region, country, bounding box or postal-code rule,
+  English `[web]` paths.
+- **Locales** are compiled into the binary, one module per language (`en`,
+  `de` bundled). A locale provides: date/place line and status prefixes
+  (§5.4.3), category labels (§5.9.6), RSS title dates (§5.9.5), mail subjects
+  and bodies (§5.11.7) and the default self-declaration (§5.11.1). Adding a
+  language means adding a locale module and its tests; an unknown
+  `[instance] language` is a configuration error. Locales format dates
+  themselves (no system locale), so output is deterministic.
+- **Language tags in AS2:** `contentMap` key and `inLanguage` are the instance
+  language.
+- **Routes and API** are English (`/map.geojson`, `/events.ics`,
+  `/events.rss`, `/api/v1/…`). Error codes are language-neutral; the UI
+  translates them (§5.10.6).
+- **Legal form** is `registered` or `unregistered`; the registration number
+  and registry are free text. What they mean locally is up to the operator's
+  terms and the UI labels.
+- **Validation** of postal codes uses `postal_code_pattern` when set; location
+  checks use `bbox` when set (§5.11.6).
+- **Example deployment:** the Saarland pilot configures `language = "de"`,
+  `timezone = "Europe/Berlin"`, `region = "Saarland"`, `country = "DE"`, the
+  Saarland `bbox`, `postal_code_pattern = "^[0-9]{5}$"` and German `[web]`
+  paths (see `demo/config/clubpub.toml`).
 
 ## 6. Sources
 

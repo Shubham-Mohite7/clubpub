@@ -1,0 +1,11 @@
+# ClubPub configuration for the local stack (spec §5.7.2).
+# debug = true allows plain http and localhost – development only.
+domain = "localhost"
+listen = "0.0.0.0:8080"
+data_dir = "/data"
+admin_email = "admin@localhost"
+debug = true
+
+[instance]
+name = "Vereine im Saarland (lokal)"
+description = "Lokale Testinstanz von ClubPub"

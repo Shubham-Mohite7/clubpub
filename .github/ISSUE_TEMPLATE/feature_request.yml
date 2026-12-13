@@ -1,0 +1,29 @@
+name: Feature or spec change
+description: Propose new behaviour or a change to the specification
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ClubPub is developed **spec first** (docs/spec.md). Describe the need; the spec change follows from the discussion.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or need
+      description: Who needs this and why? (e.g. "As a club board member I want …")
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How could it work? Name affected spec sections if you can.
+  - type: dropdown
+    id: phase
+    attributes:
+      label: When should this happen?
+      options:
+        - Not sure
+        - Pilot (spec §4.1)
+        - MVP
+        - Later (Phase 2/3)

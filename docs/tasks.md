@@ -29,13 +29,27 @@ Deferred to the MVP: host health (AC-15), inbox items and reactions (AC-05,
 AC-16), registration, verification, password reset by mail and mails (AC-19,
 AC-31), report form, `Flag` handling and admin API (AC-29).
 
+## Revision 4: region- and language-neutral core (spec §5.14, ADR 0017)
+
+Before the API slices (P6, P7), so new code is neutral from the start.
+
+- [ ] `[instance] language` (`en`, `de`), neutral defaults (`UTC`, no region/country/bbox), `postal_code_pattern` – §5.7.2, §5.14
+- [ ] Locale modules `en` and `de`: date/place line, status prefixes, category labels, RSS title dates; use them everywhere – §5.4.3, §5.9.5, §5.9.6
+- [ ] `contentMap` key and `inLanguage` from the instance language – §5.4.3, §5.4.4
+- [ ] Rename feed routes to `/map.geojson`, `/events.ics`, `/events.rss`; English `[web]` defaults; reserved slugs from `[web]` templates – §5.2, §5.3, §5.7.2
+- [ ] `legal_form` `registered`/`unregistered` (migration) – §5.3
+- [ ] `[legal] declaration_path` – §5.11.1 (with P7/P8)
+- [ ] Neutral `config.example.toml`; demo config sets the Saarland values explicitly – §5.14
+
 ## 0. Scaffold and housekeeping
 
 - [x] Project scaffold, licence, CI, Dockerfile – §2.2, ADR 0002–0006
 - [x] Health endpoint `GET /healthz` – §5.2
 - [x] First schema: `instance`, `actor`, `event`, `follower`, `delivery_job` – §5.3
 - [x] WebFinger: resolve `acct:slug@domain` to active actors [Conv] – §5.2
-- [ ] Automate dependency licence check (`cargo deny`) – §2.2, ADR 0003
+- [x] Automate dependency licence check (`cargo deny`, `deny.toml`, CI job) – §2.2, ADR 0003
+- [ ] Re-check RUSTSEC-2023-0071 (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml`
+- [ ] Evaluate replacing `chrono`/`chrono-tz` (flagged unmaintained) with `jiff` – `deny.toml`
 - [ ] Q-02 trademark search; Q-05 UI stack; Q-06 operator; Q-07 categories; Q-08 interop test environment – §0.3
 - [ ] Verify the Docker build and the static musl binary; `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1
 - [x] Remove HTML, templates and embedded static files from the backend

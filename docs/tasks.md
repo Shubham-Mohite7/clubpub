@@ -74,12 +74,13 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 - [x] Receive pipeline steps 1–8 for club, shared and relay inbox – §5.5.4 → **AC-09**, **AC-14** (enabled)
 - [x] `received_activity`, `inbox_queue` and its worker (retries 1 min/5 min/15 min/1 h, then failed) – §5.5.4, ADR 0010
 - [x] `Follow` → `Accept` (embedded Follow), store follower; `Undo{Follow}` – §5.5.1 → **AC-01** follow part (enabled), **AC-04** open
-- [~] Outbox pages with `Create{Event}` – §5.4.5 (Note activities come with F-03) → **AC-04** (enabled)
+- [x] Outbox pages with `Create{Event|Note}`, newest `published` first across both – §5.4.5 → **AC-04** (enabled)
 - [x] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
 - [x] `http_signature_compat(true)`, `signed_fetch_actor` = relay, `UrlVerifier`
       with the `domain_block` list – §5.5.4, §5.12 (full DNS-based SSRF protection
       incl. rebinding is still open – TODO(§5.12) in `federation::verifier`)
-- [ ] `Update{Group}` on profile change, id `{actor id}#update-{unix_ms}` – §5.4.1, §5.4.5
+- [x] `Update{Group}` on profile change (`domain::club::update_club_profile`, id `{actor id}#update-{unix_ms}`, unique per change; category-only changes are local-only) – §5.4.1, §5.4.5, §5.10.5
+- [ ] `audit_log` for `legal_form`/`register_nr`/`register_court` changes – TODO(§5.10.5 audit, P8) in `domain::club` – §5.10.5, §5.3
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
 
@@ -97,8 +98,8 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 
 ### F-03 Announcements – §5.4.4
 
-- [ ] Table `note` – §5.3
-- [ ] `Create{Note}`, `Delete{Note}`; `GET /n/{uuid}` – §5.4.4, §5.2
+- [x] Table `note` (migration 5) – §5.3
+- [x] `Create{Note}`, `Delete{Note}` as domain functions (`domain::notes`), `GET /n/{uuid}` with the §5.2 status table – §5.4.4, §5.2, §5.11.3
 
 ### F-04 Map data – §5.9
 
@@ -191,7 +192,7 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 | AC-15 | `ac15_delivery_retries_and_host_health` | ignored (classification/retry unit + integration tested; host health open) |
 | AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
 | AC-17 | `ac17_openapi_document_lists_implemented_routes` | ignored |
-| AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` (enabled); `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` (ignored) | partly |
+| AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` and `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` | enabled (both tests) |
 | AC-19 | `ac19_registration_and_approval_flow` | ignored |
 | AC-20 | `ac20_passwords_and_login_rate_limit` | ignored |
 | AC-21 | `ac21_session_cookie_lifecycle` | ignored |

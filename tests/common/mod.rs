@@ -45,6 +45,7 @@ pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         instance: Default::default(),
         web: Default::default(),
         smtp: None,
+        limits: Default::default(),
     }
 }
 

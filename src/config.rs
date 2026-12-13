@@ -3,7 +3,7 @@
 //! Spec: §5.7 Operations, §5.7.2 Configuration
 
 use serde::Deserialize;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 /// File name of the SQLite database in the data directory.
@@ -35,6 +35,9 @@ pub struct Config {
     /// Optional SMTP access.
     #[serde(default)]
     pub smtp: Option<SmtpConfig>,
+    /// Optional `[limits]` section (defaults per spec §5.7.2).
+    #[serde(default)]
+    pub limits: LimitsConfig,
 }
 
 /// `[instance]` section: metadata of the instance.
@@ -119,6 +122,39 @@ impl Default for WebConfig {
             forgot_password: "/passwort-vergessen".to_owned(),
             admin_club: "/admin/vereine/{id}".to_owned(),
             admin_reports: "/admin/meldungen".to_owned(),
+        }
+    }
+}
+
+/// `[limits]` section: inbound limits and delivery concurrency. The
+/// `trusted_proxies` entries must be IP addresses (the reverse proxy's
+/// addresses); an entry that does not parse fails configuration loading.
+///
+/// Spec: §5.7.2 Configuration, §5.12
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LimitsConfig {
+    /// Global concurrency of the delivery worker (§5.6).
+    pub delivery_concurrency: usize,
+    /// Per-host concurrency of the delivery worker (§5.6).
+    pub delivery_per_host: usize,
+    /// Inbox requests per minute per client IP (§5.12) → `429`.
+    pub inbox_per_minute_per_ip: u32,
+    /// Peers whose `X-Forwarded-For` header is honoured (§5.12, §5.7.4
+    /// Caddy). IP addresses only, validated by the `IpAddr` deserializer.
+    pub trusted_proxies: Vec<IpAddr>,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            delivery_concurrency: 16,
+            delivery_per_host: 2,
+            inbox_per_minute_per_ip: 60,
+            trusted_proxies: vec![
+                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            ],
         }
     }
 }
@@ -345,6 +381,43 @@ mod tests {
         assert_eq!(config.web.admin_club, "/admin/vereine/{id}");
         assert_eq!(config.web.admin_reports, "/admin/meldungen");
         assert_eq!(config.web_base_url(), "https://vereine.example");
+        // §5.7.2: [limits] defaults.
+        assert_eq!(config.limits.delivery_concurrency, 16);
+        assert_eq!(config.limits.delivery_per_host, 2);
+        assert_eq!(config.limits.inbox_per_minute_per_ip, 60);
+        assert_eq!(
+            config.limits.trusted_proxies,
+            vec![
+                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+            ]
+        );
+    }
+
+    /// Spec: §5.7.2 – `[limits]` entries of `trusted_proxies` must be IP
+    /// addresses; anything else is rejected when the configuration loads.
+    #[test]
+    fn limits_trusted_proxies_must_be_ip_addresses() {
+        assert!(Config::parse(MINIMAL).is_ok(), "default proxies");
+        let ok = format!(
+            "{MINIMAL}[limits]\ntrusted_proxies = [\"10.0.0.1\", \"::1\"]\ninbox_per_minute_per_ip = 120\n"
+        );
+        let config = Config::parse(&ok).unwrap();
+        assert_eq!(config.limits.inbox_per_minute_per_ip, 120);
+        assert_eq!(
+            config.limits.trusted_proxies,
+            vec![
+                IpAddr::V4("10.0.0.1".parse().unwrap()),
+                IpAddr::V6("::1".parse().unwrap())
+            ]
+        );
+        for bad in ["caddy.local", "127.0.0.1/8", ""] {
+            let text = format!("{MINIMAL}[limits]\ntrusted_proxies = [\"{bad}\"]\n");
+            assert!(
+                Config::parse(&text).is_err(),
+                "{bad:?} must be rejected as a trusted proxy"
+            );
+        }
     }
 
     #[test]

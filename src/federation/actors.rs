@@ -572,6 +572,7 @@ mod tests {
             instance: InstanceConfig::default(),
             web: WebConfig::default(),
             smtp: None,
+            limits: Default::default(),
         }
     }
 

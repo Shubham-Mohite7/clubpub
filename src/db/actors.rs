@@ -192,6 +192,7 @@ mod tests {
             instance: Default::default(),
             web: Default::default(),
             smtp: None,
+            limits: Default::default(),
         };
         (dir, pool, config)
     }

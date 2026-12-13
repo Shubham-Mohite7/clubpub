@@ -9,7 +9,8 @@
 //! honoring `Retry-After` (cap 24 h); 5xx and network/timeout/DNS/TLS/connect
 //! errors → retry. Retries follow the schedule with ±20 % jitter, `failed`
 //! after attempt 10 or when the job is older than 3 days. Concurrency is
-//! limited to 16 jobs globally and 2 per host. A daily cleanup deletes `done`
+//! limited per `[limits]` (default 16 jobs globally and 2 per host,
+//! §5.7.2). A daily cleanup deletes `done`
 //! jobs older than 24 h and `failed` jobs older than 7 days.
 //!
 //! TODO(§5.6 host health): no host health tracking yet (ADR 0013 comes later).
@@ -37,16 +38,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 use url::Url;
-
-/// Global concurrency limit for deliveries (§5.6; `[limits]` comes later).
-///
-/// Spec: §5.6 Delivery (concurrency)
-pub const MAX_CONCURRENCY: usize = 16;
-
-/// Per-host concurrency limit for deliveries (§5.6; `[limits]` comes later).
-///
-/// Spec: §5.6 Delivery (concurrency)
-pub const MAX_PER_HOST: usize = 2;
 
 /// Connect timeout for one delivery (§5.6).
 ///
@@ -230,7 +221,8 @@ pub async fn process_due_jobs(data: &FedData) -> Result<usize> {
     if jobs.is_empty() {
         return Ok(0);
     }
-    let global = Arc::new(Semaphore::new(MAX_CONCURRENCY));
+    // Concurrency from `[limits]` (§5.7.2, §5.6).
+    let global = Arc::new(Semaphore::new(data.config.limits.delivery_concurrency));
     let hosts: Arc<Mutex<HashMap<String, Arc<Semaphore>>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut handles = Vec::new();
     for job in jobs {
@@ -246,13 +238,13 @@ pub async fn process_due_jobs(data: &FedData) -> Result<usize> {
                     .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
             })
             .unwrap_or_default();
-        let host_sem = {
-            let mut map = hosts.lock().expect("hosts lock");
-            Arc::clone(
-                map.entry(host)
-                    .or_insert_with(|| Arc::new(Semaphore::new(MAX_PER_HOST))),
-            )
-        };
+        let host_sem =
+            {
+                let mut map = hosts.lock().expect("hosts lock");
+                Arc::clone(map.entry(host).or_insert_with(|| {
+                    Arc::new(Semaphore::new(data.config.limits.delivery_per_host))
+                }))
+            };
         let data = data.reset_request_count();
         let global = Arc::clone(&global);
         handles.push(tokio::spawn(async move {

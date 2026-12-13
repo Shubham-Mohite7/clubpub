@@ -256,6 +256,83 @@ async fn actor_fetch_returns_404_for_unknown_pending_suspended() {
     }
 }
 
+/// Spec: §5.2 – `GET /v/{slug}/followers` answers an `OrderedCollection` as
+/// `application/activity+json` with `@context`, `type`, `id` and `totalItems`
+/// only (no list, privacy); `totalItems` is the count from the `follower`
+/// table.
+#[tokio::test]
+async fn followers_returns_ordered_collection_with_total_items_only() {
+    let app = common::app().await;
+    let actor_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, follow_activity_id)
+         VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/follows/1'),
+                (?, 'https://mobilizon.example/groups/xy', 'https://mobilizon.example/follows/2')",
+    )
+    .bind(actor_id)
+    .bind(actor_id)
+    .execute(&app.state.db)
+    .await
+    .expect("insert followers");
+
+    let response = app.get("/v/tv-musterdorf/followers").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/activity+json"
+    );
+    let collection = common::body_json(response).await;
+    assert_eq!(collection["type"], "OrderedCollection");
+    assert_eq!(
+        collection["id"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/followers")
+    );
+    assert_eq!(collection["totalItems"], 2);
+    assert!(
+        collection.get("orderedItems").is_none(),
+        "no list (privacy)"
+    );
+    assert!(collection.get("first").is_none(), "no list (privacy)");
+}
+
+/// Spec: §5.2 – `GET /v/{slug}/following`: clubs follow nobody, `totalItems`
+/// is always 0.
+#[tokio::test]
+async fn following_returns_total_items_zero() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+
+    let response = app.get("/v/tv-musterdorf/following").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let collection = common::body_json(response).await;
+    assert_eq!(collection["type"], "OrderedCollection");
+    assert_eq!(
+        collection["id"],
+        format!("https://{DOMAIN}/v/tv-musterdorf/following")
+    );
+    assert_eq!(collection["totalItems"], 0);
+    assert!(collection.get("orderedItems").is_none());
+}
+
+/// Spec: §5.2 – 404 on the collections for unknown or non-active clubs.
+#[tokio::test]
+async fn collections_return_404_for_unknown_or_pending_club() {
+    let app = common::app().await;
+    app.insert_club("pending-club", "Pending", "pending").await;
+
+    for uri in [
+        "/v/doesnotexist/followers",
+        "/v/pending-club/followers",
+        "/v/doesnotexist/following",
+    ] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
 /// Spec: §5.4 – `location` as `Place` only if lat/lon exist.
 #[tokio::test]
 async fn actor_without_coordinates_has_no_location() {

@@ -1,0 +1,78 @@
+# cargo-deny configuration: licence compatibility with AGPL-3.0 (ADR 0003),
+# security advisories, and crate sources. Run: cargo deny check
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisory database; vulnerable crates fail the check.
+yanked = "warn"
+ignore = [
+  # rsa: Marvin attack (timing side channel in private-key operations). No
+  # fixed version exists; every Rust ActivityPub server signing with rsa is
+  # affected. Re-check when rsa 0.10 is stable (docs/tasks.md).
+  { id = "RUSTSEC-2023-0071", reason = "no fixed rsa release yet; tracked in docs/tasks.md" },
+  # chrono / chrono-tz flagged unmaintained; still working and widely used.
+  # Evaluating a move to jiff is a task (docs/tasks.md).
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migration to jiff to be evaluated" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; migration to jiff to be evaluated" },
+]
+
+[licenses]
+# Licences compatible with AGPL-3.0-only (ADR 0003).
+allow = [
+  "AGPL-3.0-only",
+  "AGPL-3.0-or-later",
+  # GPL-3.0 code may be combined with AGPL-3.0 code (GPLv3 §13).
+  "GPL-3.0-only",
+  "GPL-3.0-or-later",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "MIT",
+  "MIT-0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "MPL-2.0",
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+# Crates that declare deprecated SPDX identifiers ("AGPL-3.0", "GPL-3.0").
+# Clarified to the conservative "-only" variant (ADR 0003).
+[[licenses.clarify]]
+crate = "activitypub_federation"
+expression = "AGPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "http-signature-normalization"
+expression = "AGPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "http-signature-normalization-reqwest"
+expression = "AGPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "activitystreams-kinds"
+expression = "GPL-3.0-only"
+license-files = []
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -8,4 +8,5 @@ pub mod category;
 pub mod dates;
 pub mod error;
 pub mod events;
+pub mod notes;
 pub mod text;

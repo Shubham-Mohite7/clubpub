@@ -363,14 +363,34 @@ pub fn update_activity(
 ///
 /// Spec: §5.6 Delivery (shapes), §5.4.5 Activity ids, §5.8 AC-13
 pub fn delete_activity(club: &Actor, event_ap_id: &str, deleted: &str) -> serde_json::Value {
+    delete_activity_typed(club, event_ap_id, deleted, "Event")
+}
+
+/// `Delete` with a `Tombstone` (`formerType: "Note"`) for a deleted
+/// announcement, id `{note id}#delete` (§5.4.5).
+///
+/// Spec: §5.4.4, §5.4.5 Activity ids, §5.6 (Delete shape)
+pub fn delete_note_activity(club: &Actor, note_ap_id: &str, deleted: &str) -> serde_json::Value {
+    delete_activity_typed(club, note_ap_id, deleted, "Note")
+}
+
+/// Shared `Delete{Tombstone}` builder.
+///
+/// Spec: §5.6 (Delete with Tombstone), §5.4.5
+fn delete_activity_typed(
+    club: &Actor,
+    object_id: &str,
+    deleted: &str,
+    former_type: &str,
+) -> serde_json::Value {
     let tombstone = serde_json::json!({
         "type": "Tombstone",
-        "id": event_ap_id,
-        "formerType": "Event",
+        "id": object_id,
+        "formerType": former_type,
         "deleted": deleted,
     });
     activity_json(
-        format!("{event_ap_id}#delete"),
+        format!("{object_id}#delete"),
         "Delete",
         &club.ap_id,
         tombstone,

@@ -20,6 +20,11 @@ pub const MAX_DESCRIPTION: usize = 5000;
 /// Spec: §5.11.4 (limits)
 pub const MAX_LOCATION_NAME: usize = 150;
 
+/// Maximum length of an announcement (plain text, characters).
+///
+/// Spec: §5.11.4 (limits)
+pub const MAX_NOTE_CONTENT: usize = 500;
+
 /// Escapes all HTML-significant characters.
 ///
 /// Spec: §5.11.4 (escape everything)
@@ -122,6 +127,21 @@ pub fn validate_description(input: &str) -> DomainResult<()> {
 pub fn validate_location_name(input: &str) -> DomainResult<()> {
     if input.chars().count() > MAX_LOCATION_NAME {
         return Err(DomainError::validation("location_name", "too_long"));
+    }
+    Ok(())
+}
+
+/// Validates announcement content (`NoteInput.content`): required, 1–500
+/// characters of plain text.
+///
+/// Spec: §5.11.4 (limits), §5.10.5 `NoteInput`
+pub fn validate_note_content(input: &str) -> DomainResult<()> {
+    let len = input.chars().count();
+    if len < 1 {
+        return Err(DomainError::validation("content", "too_short"));
+    }
+    if len > MAX_NOTE_CONTENT {
+        return Err(DomainError::validation("content", "too_long"));
     }
     Ok(())
 }

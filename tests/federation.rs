@@ -2380,3 +2380,201 @@ async fn note_route_status_table() {
         StatusCode::SEE_OTHER
     );
 }
+
+/// Spec: §5.11.3, §5.10.5, §5.6 – `create_note` validates the content
+/// (1–500 chars), stores the plain text and enqueues `Create{Note}` (id
+/// `{note id}#create`, embedded Note object, to [Public], cc [club
+/// followers]) as a delivery job to each club follower's (shared) inbox, signed
+/// by the club. `delete_note` sets `deleted`, clears the content and
+/// enqueues `Delete` with a `Tombstone` (`formerType: "Note"`); afterwards
+/// `GET /n/{uuid}` answers `410`. Notes never go to relay followers.
+#[tokio::test]
+async fn note_create_delete_federation_jobs() {
+    use clubpub::domain::error::DomainError;
+    use clubpub::domain::notes::{create_note, delete_note};
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    let db = &app.state.db;
+    let relay = clubpub::db::actors::find_actor_by_slug(db, "relay")
+        .await
+        .unwrap()
+        .expect("relay row");
+    // One club follower (Mastodon, shared inbox) and one relay follower.
+    for (local, remote, inbox, shared) in [
+        (
+            club_id,
+            "http://mastodon.test/users/a",
+            "http://mastodon.test/users/a/inbox",
+            Some("http://mastodon.test/inbox"),
+        ),
+        (
+            relay.id,
+            "http://mobilizon.test/relay",
+            "http://mobilizon.test/relay/inbox",
+            None,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(local)
+        .bind(remote)
+        .bind(inbox)
+        .bind(shared)
+        .bind(format!("{remote}#follow"))
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    let data = app.federation.to_request_data();
+    let club = clubpub::db::actors::find_actor_by_id(db, club_id)
+        .await
+        .unwrap()
+        .expect("club row");
+
+    // Validation: empty → too_short, 501 chars → too_long; non-active → forbidden.
+    let err = create_note(&data, &club, "").await.unwrap_err();
+    assert!(matches!(
+        err,
+        DomainError::Validation {
+            field: "content",
+            code: "too_short"
+        }
+    ));
+    let err = create_note(&data, &club, &"x".repeat(501))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        DomainError::Validation {
+            field: "content",
+            code: "too_long"
+        }
+    ));
+    let suspended_id = app.insert_club("tv-susp", "Suspended", "suspended").await;
+    let suspended = clubpub::db::actors::find_actor_by_id(db, suspended_id)
+        .await
+        .unwrap()
+        .expect("suspended club");
+    let err = create_note(&data, &suspended, "Hallo").await.unwrap_err();
+    assert!(matches!(err, DomainError::Forbidden));
+
+    // Create: one delivery job to the club follower's shared inbox, signed by
+    // the club; the relay follower gets nothing.
+    let note = create_note(&data, &club, "Training fällt aus! https://example.org/info")
+        .await
+        .expect("create_note");
+    let note_id = format!("http://vereine.example/n/{}", note.uuid);
+    let jobs: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT actor_id, activity_id, inbox_url FROM delivery_job ORDER BY id")
+            .fetch_all(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        jobs,
+        vec![(
+            club_id,
+            format!("{note_id}#create"),
+            "http://mastodon.test/inbox".to_owned()
+        )],
+        "Create{{Note}} to the club follower's shared inbox only, not the relay"
+    );
+    let payload: String =
+        sqlx::query_scalar("SELECT payload FROM delivery_job WHERE activity_id = ?")
+            .bind(format!("{note_id}#create"))
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let create: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(create["type"], "Create");
+    assert_eq!(create["id"], format!("{note_id}#create"));
+    assert_eq!(create["actor"], "http://vereine.example/v/tv-musterdorf");
+    assert_eq!(create["object"]["type"], "Note");
+    assert_eq!(create["object"]["id"], note_id);
+    assert_eq!(
+        create["object"]["attributedTo"],
+        "http://vereine.example/v/tv-musterdorf"
+    );
+    assert!(create["object"]["content"]
+        .as_str()
+        .unwrap()
+        .contains("href=\"https://example.org/info\""));
+    assert_eq!(
+        create["object"]["contentMap"]["de"],
+        create["object"]["content"]
+    );
+    assert_eq!(create["object"]["sensitive"], false);
+    assert!(create["object"].get("summary").is_none());
+    assert_eq!(
+        create["to"],
+        serde_json::json!(["https://www.w3.org/ns/activitystreams#Public"])
+    );
+    assert_eq!(
+        create["cc"],
+        serde_json::json!(["http://vereine.example/v/tv-musterdorf/followers"])
+    );
+
+    // Delete: Delete with Tombstone to the club follower; /n/{uuid} → 410.
+    delete_note(&data, &club, &note.uuid)
+        .await
+        .expect("delete_note");
+    let jobs: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT actor_id, activity_id, inbox_url FROM delivery_job WHERE activity_id = ?",
+    )
+    .bind(format!("{note_id}#delete"))
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs,
+        vec![(
+            club_id,
+            format!("{note_id}#delete"),
+            "http://mastodon.test/inbox".to_owned()
+        )]
+    );
+    let payload: String =
+        sqlx::query_scalar("SELECT payload FROM delivery_job WHERE activity_id = ?")
+            .bind(format!("{note_id}#delete"))
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let delete: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(delete["type"], "Delete");
+    assert_eq!(delete["object"]["type"], "Tombstone");
+    assert_eq!(delete["object"]["formerType"], "Note");
+    assert_eq!(delete["object"]["id"], note_id);
+    assert!(delete["object"]["deleted"].is_string());
+
+    let (deleted, content): (Option<String>, String) =
+        sqlx::query_as("SELECT deleted, content FROM note WHERE uuid = ?")
+            .bind(&note.uuid)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert!(deleted.is_some());
+    assert_eq!(content, "", "content cleared on delete (§5.11.3)");
+
+    let response = app
+        .request(
+            Request::get(format!("/n/{}", note.uuid))
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::GONE);
+
+    // Deleting again → gone; unknown uuid → not_found.
+    let err = delete_note(&data, &club, &note.uuid).await.unwrap_err();
+    assert!(matches!(err, DomainError::Gone));
+    let err = delete_note(&data, &club, "00000000-0000-4000-8000-000000000000")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DomainError::NotFound));
+}

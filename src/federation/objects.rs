@@ -32,7 +32,11 @@ pub struct Place {
     pub address: Option<PostalAddress>,
 }
 
-/// Postal address per schema.org `PostalAddress` [Conv: Mobilizon].
+/// Postal address per schema.org `PostalAddress` [Conv: Mobilizon]. Empty
+/// fields are omitted; `addressRegion`/`addressCountry` come from
+/// `[instance] region`/`country` (§5.4.1, §5.4.3).
+///
+/// Spec: §5.4.1 `location.address`, §5.4.3 Event `location.address`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostalAddress {
@@ -44,6 +48,8 @@ pub struct PostalAddress {
     pub postal_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_locality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_region: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_country: Option<String>,
 }

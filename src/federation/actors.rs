@@ -101,7 +101,9 @@ pub fn group_context() -> serde_json::Value {
             "indexable": "toot:indexable",
             "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
             "mz": "https://mobilizon.org/ns#",
-            "openness": "mz:openness"
+            "openness": "mz:openness",
+            "sensitive": "as:sensitive",
+            "webfinger": "https://purl.archive.org/socialweb/webfinger#webfinger"
         }
     ])
 }
@@ -320,16 +322,7 @@ pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result
     } else {
         Some(actor.summary.clone())
     };
-    let location = match (actor.lat, actor.lon) {
-        (Some(lat), Some(lon)) => Some(crate::federation::objects::Place {
-            kind: PlaceType::Place,
-            name: actor.locality.clone().unwrap_or_else(|| actor.name.clone()),
-            latitude: Some(lat),
-            longitude: Some(lon),
-            address: None,
-        }),
-        _ => None,
-    };
+    let location = club_location(actor, config);
     Ok(Group {
         kind: GroupType::Group,
         id: ap_id.clone(),
@@ -356,6 +349,64 @@ pub fn group_from_actor(actor: &Actor, config: &crate::config::Config) -> Result
             public_key_pem: actor.public_key_pem.clone(),
         },
     })
+}
+
+/// `location` of a club as AS2 `Place`: present when the club has
+/// coordinates **or** any address field. `name` is the address line
+/// (`street, postal_code locality`, empty parts left out); `latitude`/
+/// `longitude` only when both are set, as floats; `address` is a
+/// `PostalAddress` with `addressRegion`/`addressCountry` from `[instance]`
+/// (empty fields omitted).
+///
+/// Spec: §5.4.1 Club (`location`), §5.4 general rules (floats)
+fn club_location(
+    actor: &Actor,
+    config: &crate::config::Config,
+) -> Option<crate::federation::objects::Place> {
+    let has_coords = matches!((actor.lat, actor.lon), (Some(_), Some(_)));
+    let has_address = [
+        actor.street.as_deref(),
+        actor.postal_code.as_deref(),
+        actor.locality.as_deref(),
+    ]
+    .iter()
+    .any(|f| f.is_some_and(|s| !s.is_empty()));
+    if !has_coords && !has_address {
+        return None;
+    }
+    let (latitude, longitude) = match (actor.lat, actor.lon) {
+        (Some(lat), Some(lon)) => (Some(lat), Some(lon)),
+        _ => (None, None),
+    };
+    let address = if has_address {
+        Some(crate::federation::objects::PostalAddress {
+            kind: "PostalAddress".to_owned(),
+            street_address: non_empty(actor.street.as_deref()),
+            postal_code: non_empty(actor.postal_code.as_deref()),
+            address_locality: non_empty(actor.locality.as_deref()),
+            address_region: non_empty(Some(config.instance.region.as_str())),
+            address_country: non_empty(Some(config.instance.country.as_str())),
+        })
+    } else {
+        None
+    };
+    Some(crate::federation::objects::Place {
+        kind: PlaceType::Place,
+        name: address_line(
+            actor.street.as_deref(),
+            actor.postal_code.as_deref(),
+            actor.locality.as_deref(),
+        ),
+        latitude,
+        longitude,
+        address,
+    })
+}
+
+/// `Some` for a non-empty string, `None` otherwise (empty fields are
+/// omitted in AS2 output).
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 /// `attachment` PropertyValues of a club per spec §5.4.1: website (as `<a>`

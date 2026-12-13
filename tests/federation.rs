@@ -145,7 +145,9 @@ async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
                 "indexable": "toot:indexable",
                 "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
                 "mz": "https://mobilizon.org/ns#",
-                "openness": "mz:openness"
+                "openness": "mz:openness",
+                "sensitive": "as:sensitive",
+                "webfinger": "https://purl.archive.org/socialweb/webfinger#webfinger"
             }
         ])
     );
@@ -196,10 +198,13 @@ async fn actor_fetch_returns_group_as2_for_activity_json_accept() {
         format!("https://{DOMAIN}/v/tv-musterdorf")
     );
     assert_eq!(group["publicKey"]["publicKeyPem"], "PUBLIC");
-    // The test club has coordinates (49.23, 7.0): location as Place (§5.4).
+    // The test club has coordinates (49.23, 7.0) but no address: location as
+    // Place, name = (empty) address line (§5.4.1 revision 3).
     assert_eq!(group["location"]["type"], "Place");
     assert_eq!(group["location"]["latitude"], 49.23);
     assert_eq!(group["location"]["longitude"], 7.0);
+    assert_eq!(group["location"]["name"], "");
+    assert!(group["location"].get("address").is_none());
     // Coordinates are JSON floats: 7.0, never 7 (§5.4 [Conv: Mobilizon]).
     assert!(body.contains("\"longitude\":7.0"), "float, not int: {body}");
 }
@@ -252,7 +257,69 @@ async fn group_object_attachment_property_values() {
         ])
     );
     assert_eq!(group["summary"], "<p>Turnen, Handball, Kinderturnen</p>");
-    assert_eq!(group["location"]["name"], "Musterdorf");
+    // §5.4.1 revision 3: location name = address line, address = PostalAddress
+    // with region/country from [instance].
+    assert_eq!(group["location"]["name"], "Hauptstraße 5, 66123 Musterdorf");
+    assert_eq!(group["location"]["latitude"], 49.23);
+    assert_eq!(group["location"]["longitude"], 7.0);
+    assert_eq!(
+        group["location"]["address"],
+        serde_json::json!({
+            "type": "PostalAddress",
+            "streetAddress": "Hauptstraße 5",
+            "postalCode": "66123",
+            "addressLocality": "Musterdorf",
+            "addressRegion": "Saarland",
+            "addressCountry": "DE"
+        })
+    );
+}
+
+/// Spec: §5.4.1 revision 3 – `location` also for address-only clubs (no
+/// coordinates): present with `name` = address line and `address`, but no
+/// `latitude`/`longitude`.
+#[tokio::test]
+async fn group_location_for_address_only_club() {
+    let app = common::app().await;
+    let keys = common::test_keypair();
+    app.insert_club_full(&clubpub::db::actors::NewClub {
+        slug: "adress-club",
+        name: "Adress-Verein",
+        status: "active",
+        summary: None,
+        category: None,
+        legal_form: None,
+        register_nr: None,
+        register_court: None,
+        website: None,
+        street: Some("Hauptstraße 5"),
+        postal_code: Some("66123"),
+        locality: Some("Musterdorf"),
+        lat: None,
+        lon: None,
+        keys: &keys,
+    })
+    .await;
+
+    let response = app
+        .request(
+            axum::http::Request::get("/v/adress-club")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let group = common::body_json(response).await;
+    let location = &group["location"];
+    assert_eq!(location["type"], "Place");
+    assert_eq!(location["name"], "Hauptstraße 5, 66123 Musterdorf");
+    assert!(location.get("latitude").is_none(), "no coords");
+    assert!(location.get("longitude").is_none(), "no coords");
+    assert_eq!(location["address"]["type"], "PostalAddress");
+    assert_eq!(location["address"]["streetAddress"], "Hauptstraße 5");
+    assert_eq!(location["address"]["addressRegion"], "Saarland");
+    assert_eq!(location["address"]["addressCountry"], "DE");
 }
 
 /// Spec: §5.4.1 – attachment values are escaped (website link and text).

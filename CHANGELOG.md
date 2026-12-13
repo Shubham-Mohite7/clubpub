@@ -24,13 +24,24 @@ Development towards the pilot (spec §4.1).
 - Relay for Mobilizon instances: `Announce` by URI, backfill after a follow,
   relay outbox.
 - Announcements (`Note`) and club profile updates (`Update{Group}`).
-- Map data `/karte.geojson`, iCal and RSS feeds, global and per club.
+- Map data `/map.geojson`, iCal (`/events.ics`) and RSS (`/events.rss`) feeds, global and per club.
 - `[instance]`, `[web]` and `[limits]` configuration; startup with domain
   guard, pre-migration backup and migrations.
 - Demo setup with Docker Compose, Caddy and a demo web UI (`demo/`).
+- Region- and language-neutral core (ADR 0017): locales `en` and `de`
+  selected by `[instance] language`; optional `region`, `country`, `bbox`,
+  `postal_code_pattern`; English `[web]` defaults.
+- Abuse protection: rate limits per IP and verified signing domain, DNS
+  resolution that refuses private addresses, security response headers.
+
+### Changed
+
+- Feed routes renamed to English: `/map.geojson`, `/events.ics`, `/events.rss`.
+- `legal_form` values are `registered` / `unregistered`.
+- Default `[instance] timezone` is `UTC`, default language `en`.
 
 ### Database migrations
 
 - `20261212000000_initial`, `20261213000000_revision2_actor`,
   `20261214000000_revision3_receive_pipeline`, `20261215000000_revision4_event`,
-  `20261216000000_revision5_note`.
+  `20261216000000_revision5_note`, `20261217000000_revision6_legal_form`.

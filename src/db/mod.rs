@@ -5,6 +5,7 @@
 pub mod actors;
 pub mod blocks;
 pub mod events;
+pub mod feeds;
 pub mod models;
 pub mod notes;
 pub mod outbox;

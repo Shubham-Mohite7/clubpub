@@ -53,6 +53,7 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 | 2026-12-13 | §5.8.1, §0.3 | Interoperability test protocol; Q-08 approach decided (staging instance with public domain plus a manual protocol per release). AC-30 and AC-31 added. |
 | 2026-12-13 | §5.13, §5.11.1 | Terms of use („Nutzungsregeln“): file from `[legal] terms_path`, versioned by hash, served by the API; minimum content listed. |
 | 2026-12-13 | §5.10.1, §5.10.3, §5.12 | Search `q` semantics; data export `GET /api/v1/me/export`; synchronised server clock required. |
+| 2026-12-13 | all | Review fixes (revision 3): suspension answers `403` instead of `410` (non-destructive); login lockout per email whether or not it exists; separate `terms_version`; unique `Update{Group}` ids; inbox items per club; base URL defined; email change storage; merge-patch media type; feed windows; state transitions with `409 invalid_state`; edit coalescing; location sources; retention and missing columns; JSON-LD terms; ordering of §5.11; M-12. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 
 ### 0.3 Open questions
@@ -63,7 +64,8 @@ such as `/karte.geojson` (map) and `/termine.ics` (events) are defined in §5.2.
 - **Q-02 Trademark search** for "ClubPub" at DPMA and EUIPO is pending (§1).
 - **Q-03 Deferring servers** with persistent failures. *Decided 2026-12-13:*
   host health per §5.6 (degraded after 5 consecutive host failures, unavailable
-  after 7 days without success, recovery on any success).
+  after 7 days without success, recovery on any successful delivery or validly
+  signed inbound request).
 - **Q-04 Filter parameters.** *Decided 2026-12-13:* English query parameters
   `category`, `place`, `from`, `to`, `limit` for feeds and the API (§5.9.1).
   They are an API contract, like the JSON API (§5.10); route names stay German.
@@ -248,44 +250,50 @@ and `/relay`:
   `Content-Type: application/activity+json`.
 - Otherwise the backend answers `303 See Other` with `Location` = the web UI
   URL of the object (§5.7.2 `[web]`). The backend serves no HTML.
-- Status rules for both variants:
+- Status rules for both variants. They apply to every route under
+  `/v/{slug}` (actor, inbox `POST`, outbox, followers, following, feeds) and
+  to `/e/{uuid}`, `/n/{uuid}` and `/relay/announces/{uuid}`:
 
-| State | AS2 | Browser |
-|---|---|---|
-| active club, live object | `200` | `303` |
-| unknown, pending or rejected club; unknown object | `404` | `404` |
-| suspended club and its objects | `410` with `Tombstone` | `303` (the UI shows a notice) |
-| deleted club, deleted event or note | `410` with `Tombstone` (`formerType`, `deleted`) | `303` |
+| State | AS2 / protocol routes | Browser | Feeds |
+|---|---|---|---|
+| active club, live object | `200` (inbox `202`) | `303` | `200` |
+| unknown, pending or rejected club; unknown object | `404` | `404` | `404` |
+| suspended club and its objects | `403`, no body beyond an AS2-free error | `303` (the UI shows a notice) | `404` |
+| deleted club, deleted event or note (and its relay `Announce`) | `410` with `Tombstone` (`formerType`, `deleted`); inbox `410` | `303` | `404` |
 
 `410` after deletion is required: Mobilizon re-fetches a deleted object and
-deletes its copy only on `410` or `404` [Conv: Mobilizon].
+deletes its copy only on `410` or `404` [Conv: Mobilizon]. A suspension must
+not trigger that, so suspended objects answer `403`: remote servers keep
+their copies and the suspension stays reversible (§5.11.5).
 
 ### 5.3 Data model (SQLite)
 
 Conventions: table and column names are English. Timestamps are RFC 3339 text
 in UTC. Booleans are `INTEGER` 0/1 with a `CHECK`. `PRAGMA foreign_keys=ON`;
-foreign keys cascade on delete unless stated. Migration "1" exists; "new" means
+foreign keys cascade on delete unless stated. Exceptions with `ON DELETE SET
+NULL`, so history survives account deletion: `audit_log.account_id`,
+`report.resolved_by`, `report.reporter` (account ids), `domain_block.created_by`. Migration "1" exists; "new" means
 a later migration.
 
 | Table | Columns | Migration |
 |---|---|---|
 | `instance` | id (always 1), domain, name, description, default_timezone (default `Europe/Berlin`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
 | `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`ev`, `nev`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
-| `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, previous_start_time, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
+| `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, previous_start_time, federate_after, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
 | `note` | uuid, actor_id, content, published, updated, deleted, likes_count, announces_count | new |
 | `follower` | id, local_actor_id (club or relay), remote_actor_id (URI), inbox, shared_inbox, follow_activity_id, created_at; unique (local_actor_id, remote_actor_id) | 1 (+ columns new) |
-| `delivery_job` | id, actor_id (signing actor), inbox_url, payload, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error, created_at | 1 |
-| `host_health` | domain (PK), consecutive_failures, first_failure_at, last_success_at, next_probe_at, unavailable_since | new |
-| `remote_actor` | id (URI, PK), kind, preferred_username, name, inbox, shared_inbox, public_key_id, public_key_pem, fetched_at | new |
+| `delivery_job` | id, actor_id (signing actor), activity_id, inbox_url, host (lowercased host of `inbox_url`), payload, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error, created_at | 1 (+ columns new) |
+| `host_health` | domain (PK), consecutive_failures, probe_count, first_failure_at, last_success_at, next_probe_at, unavailable_since | new |
+| `remote_actor` | id (URI, PK), kind, preferred_username, name, inbox, shared_inbox, public_key_id, public_key_pem, fetched_at, last_used_at | new |
 | `received_activity` | activity_id (PK), received_at – duplicate detection, kept 7 days | new |
 | `inbox_queue` | id, activity_json, target_actor_id (NULL = shared inbox), received_at, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error – kept 7 days | new |
-| `inbox_item` | id, activity_id (unique), object_id, actor_id (club), kind (`mention`, `reply`), remote_actor_id, object_json (sanitized content), private, received_at, read | new |
+| `inbox_item` | id, activity_id, object_id, actor_id (club); unique (activity_id, actor_id), kind (`mention`, `reply`), remote_actor_id, object_json (sanitized content), private, received_at, read | new |
 | `object_reaction` | object_uri, remote_actor_id, kind (`like`, `announce`), activity_id, created_at; PK (object_uri, remote_actor_id, kind). The `*_count` columns are denormalised from it, so `Undo` and duplicates stay correct | new |
-| `account` | id, actor_id (unique; NULL for admins), email (unique, lowercase), pw_hash (Argon2id PHC string), is_admin, email_verified_at, declaration (verbatim text), declaration_version, declared_at, failed_logins, locked_until, created_at, last_login_at | new |
+| `account` | id, actor_id (unique; NULL for admins), email (unique, lowercase), pw_hash (Argon2id PHC string), is_admin, email_verified_at, declaration (verbatim text), declaration_version, terms_version, declared_at, created_at, last_login_at | new |
 | `session` | id_hash (PK, SHA-256 of the cookie value), account_id, created_at, last_seen_at, expires_at | new |
-| `token` | hash (PK), account_id, purpose (`verify_email`, `reset_password`), expires_at, used_at | new |
+| `token` | hash (PK), account_id, purpose (`verify_email`, `change_email`, `reset_password`), new_email (only for `change_email`), expires_at, used_at | new |
 | `pending_mail` | id, to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
-| `report` | id, source (`visitor`, `club`, `federation`), reporter (remote actor URI or account id, NULL for visitors), contact_email, target_type (`club`, `event`, `note`, `remote_object`), target_ref, reason (`spam`, `illegal`, `not_a_club`, `other`), comment, activity_id (unique, NULL), status (`open`, `resolved`, `dismissed`), resolution, created_at, resolved_at, resolved_by | new |
+| `report` | id, source (`visitor`, `club`, `federation`), reporter (remote actor URI or account id, NULL for visitors), contact_email, target_type (`club`, `event`, `note`, `remote_object`), target_ref, reason (`spam`, `illegal`, `not_a_club`, `other`), comment, activity_id (unique, NULL), status (`open`, `resolved`, `dismissed`), resolution, created_at, notified_at, resolved_at, resolved_by | new |
 | `domain_block` | domain (PK), reason (internal), public_note, created_at, created_by | new |
 | `audit_log` | id, at, account_id, action, target, detail – append-only, kept 1 year | new |
 
@@ -299,8 +307,10 @@ released 30 days after rejection; the slug of a deleted club is never reused
 
 **Keys:** when an actor is created, an RSA 2048 key pair in PEM format (PKCS#8
 private key, SPKI public key) is generated and stored; it is used for HTTP
-Signatures (§5.5) [Conv]. The `ap_id` of a club is `{base_url}/v/{slug}`, of
-the relay `{base_url}/relay`. The relay row is created by migration or on first
+Signatures (§5.5) [Conv]. `{base_url}` in this spec is `https://{domain}`
+(`http://` when `debug`), without path or trailing slash; all AS2 ids are
+built from it. The `ap_id` of a club is `{base_url}/v/{slug}`, of the relay
+`{base_url}/relay`. The relay row is created by migration or on first
 start.
 
 **Instance row:** the configuration (§5.7.2) is the only source of instance
@@ -340,9 +350,11 @@ Mapping to the former German names: `vereine` → `actor` (kind `group`),
 General rules for all outgoing AS2 objects:
 
 - `Content-Type: application/activity+json`.
-- HTML only from the whitelist `p br a strong em ul ol li blockquote`, built by
-  the server and passed through `ammonia`; links get
-  `rel="nofollow noopener noreferrer"` (§5.11.4).
+- Outgoing HTML is generated by the server from plain text (§5.11.4) and uses
+  only `p`, `br` and `a`; it is passed through `ammonia` as a safety net.
+  Links get `rel="nofollow noopener noreferrer"`. Incoming remote HTML is
+  sanitized with the wider whitelist `p br a strong em ul ol li blockquote`
+  before it is stored (§5.11.4).
 - Coordinates are JSON floats (`7.0`, never `7`) [Conv: Mobilizon reads only floats].
 - `id` is the backend URI; `url` is the web UI page (§5.7.2 `[web]`). `url`
   must be on the same host as `id`, otherwise Mastodon drops it [Conv: Mastodon].
@@ -357,7 +369,9 @@ General rules for all outgoing AS2 objects:
     { "schema": "http://schema.org#", "PropertyValue": "schema:PropertyValue", "value": "schema:value",
       "toot": "http://joinmastodon.org/ns#", "discoverable": "toot:discoverable", "indexable": "toot:indexable",
       "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
-      "mz": "https://mobilizon.org/ns#", "openness": "mz:openness" }
+      "mz": "https://mobilizon.org/ns#", "openness": "mz:openness",
+      "sensitive": "as:sensitive",
+      "webfinger": "https://purl.archive.org/socialweb/webfinger#webfinger" }
   ],
   "type": "Group",
   "id": "https://vereine.example/v/tv-musterdorf",
@@ -381,7 +395,9 @@ General rules for all outgoing AS2 objects:
     { "type": "PropertyValue", "name": "Ort", "value": "Hauptstraße 5, 66123 Musterdorf" },
     { "type": "PropertyValue", "name": "Vereinsregister", "value": "VR 1234, AG Saarbrücken" }
   ],
-  "location": { "type": "Place", "name": "Turnhalle Musterdorf", "latitude": 49.23, "longitude": 7.0 },
+  "location": { "type": "Place", "name": "Hauptstraße 5, 66123 Musterdorf", "latitude": 49.23, "longitude": 7.0,
+    "address": { "type": "PostalAddress", "streetAddress": "Hauptstraße 5", "postalCode": "66123",
+                 "addressLocality": "Musterdorf", "addressRegion": "Saarland", "addressCountry": "DE" } },
   "publicKey": { "id": "https://vereine.example/v/tv-musterdorf#main-key", "owner": "https://vereine.example/v/tv-musterdorf", "publicKeyPem": "..." }
 }
 ```
@@ -396,6 +412,8 @@ General rules for all outgoing AS2 objects:
   first and tolerates their absence [Conv: Mobilizon].
 - `attachment`: PropertyValue profile fields, empty ones omitted [Conv: Mastodon].
 - `webfinger`: FEP-2c59. `icon` (logo) comes later.
+- `location`: only if the club has coordinates or an address; `name` is the
+  address line (`street, postal_code locality`); `address` as for events.
 - Profile changes are sent as `Update{Group}` to followers [Spec 7.3].
 
 #### 5.4.2 Relay (`Application`)
@@ -433,7 +451,11 @@ does not expand JSON-LD; the context is given for correctness.]
       "repliesModerationOption": { "@id": "mz:repliesModerationOption", "@type": "mz:repliesModerationOptionType" },
       "isOnline": { "@id": "mz:isOnline", "@type": "sc:Boolean" },
       "eventStatus": "fep8a8e:eventStatus",
-      "isAllDayEvent": "fep8a8e:isAllDayEvent"
+      "isAllDayEvent": "fep8a8e:isAllDayEvent",
+      "previousStartTime": "fep8a8e:previousStartTime",
+      "commentsEnabled": "mz:commentsEnabled",
+      "draft": "mz:draft",
+      "sensitive": "as:sensitive"
     }
   ],
   "type": "Event",
@@ -582,8 +604,9 @@ once a day [Conv: Mobilizon]; Mastodon reads only `totalItems` [Conv: Mastodon].
 `GET /relay/outbox`: same format with the relay's `Announce` activities of
 upcoming public events. `GET /relay/followers`: `totalItems` only.
 
-Activity ids: `Create` = `{object id}#create`, `Update` =
-`{object id}#update-{sequence}`, `Delete` = `{object id}#delete`, `Accept` =
+Activity ids: `Create` = `{object id}#create`, `Update{Event}` =
+`{object id}#update-{sequence}`, `Update{Group}` = `{actor id}#update-{unix_ms}`
+(milliseconds of the change), `Delete` = `{object id}#delete`, `Accept` =
 `{actor id}#accept-{random}`, relay `Announce` = `{base_url}/relay/announces/{uuid}`.
 
 ### 5.5 Incoming activities
@@ -648,11 +671,12 @@ in `to`/`cc` the item is marked `private`. Content is sanitized before storing
 
 Every `POST` to an inbox runs these steps in order:
 
-1. **Domain block:** host of `actor` or of the signature's `keyId` is blocked
-   (exact host or subdomain) → `403`, no remote request.
+1. **Domain block (header):** host of the signature's `keyId` (from the
+   `Signature` header) is blocked (exact host or subdomain) → `403`, no
+   remote request, body not read.
 2. **Body:** larger than 200 KiB → `413` (the library's own limit would answer
-   `500`). Not JSON, or missing `id`, `type` or `actor` → `400`. Host of `id`
-   ≠ host of `actor` → `400`.
+   `500`). Not JSON, or missing `id`, `type` or `actor` → `400`. Host of
+   `actor` blocked → `403`. Host of `id` ≠ host of `actor` → `400`.
 3. **Unknown actor deletes or updates itself:** `Delete` or `Update` with
    `actor` = `object` (or `object.id`) from an actor not in `remote_actor` →
    `202`, discard, no fetch [Conv: Mastodon].
@@ -678,9 +702,16 @@ Every `POST` to an inbox runs these steps in order:
    (the actor usually answers `410` already). On success, purge as in §5.5.1.
 7. **Duplicates:** `id` already in `received_activity` → `202`, discard.
 8. **Store and answer:** insert into `received_activity` and `inbox_queue` in
-   one transaction, answer `202 Accepted`. A worker processes the queue (up to
-   5 attempts with the delivery backoff of §5.6, then `failed`). Processing
-   survives a crash after the `202`.
+   one transaction, answer `202 Accepted`. A worker polls the queue every 5 s
+   and processes entries in order of arrival; a failed processing is retried
+   after 1 min, 5 min, 15 min and 1 h, then marked `failed` (5 attempts).
+   Processing survives a crash after the `202` and must be idempotent. The
+   signature and its time window are checked only at receipt, never again
+   by the worker.
+
+Routing (§5.5.2) is evaluated against all local clubs, whichever inbox
+received the activity; a Note mentioning two clubs creates one inbox item per
+club.
 
 GET requests to protocol routes need no signature; a signature on a GET is
 ignored (no secure mode in the MVP).
@@ -697,18 +728,18 @@ ignored (no secure mode in the MVP).
 | Status codes, body limit | returns errors; 200 KiB limit answers 500 | mapping to 400/401/403/413/503/202 |
 | Asynchronous processing, duplicates | no (`receive` runs inline) | `received_activity`, `inbox_queue` |
 | Domain blocks | `UrlVerifier` hook | implement it plus the early `403` |
-| Actor fetch safety | content type, id = final URL, one redirect, fetch limit | SSRF rules (§5.12) |
+| Actor fetch safety | content type, id = final URL, one redirect (applies to all remote fetches), fetch limit | SSRF rules (§5.12) |
 | Inbox routing | no | §5.5.2 |
 
 ### 5.6 Delivery
 
 - **Recipients:**
-  - `Create{Event}`, `Create{Note}`, `Update{Group}`: club followers.
+  - `Create{Event}`, `Create{Note}`, `Delete{Note}`, `Update{Group}`: club followers.
   - Relay `Announce{Event}`: relay followers (§5.5.3).
   - `Update{Event}`, `Delete{Event}`, `Delete{Group}`: club followers **and**
     relay followers.
   - Targets are bundled by `sharedInbox`, otherwise the individual inbox
-    [Spec 7.1.3]; duplicates removed by URL. Blocked domains (§5.12) and
+    [Spec 7.1.3]; duplicates removed by URL. Blocked domains (§5.11.5) and
     unavailable hosts (below) get no jobs.
 - **Shapes [Spec]:**
   - Change: `Update{actor: club, object: <full Event>, to: [Public], cc:
@@ -724,7 +755,8 @@ ignored (no secure mode in the MVP).
 - **Signing:** every request signed with the signing actor's key, `Date` set
   fresh per attempt (§5.5.4 library row) [Conv].
 - **Timeouts:** connect 5 s, total 10 s; response body ignored beyond 64 KiB;
-  at most 3 redirects, each re-checked against the SSRF rules (§5.12).
+  at most 3 redirects for deliveries, each re-checked against the SSRF rules
+  (§5.12).
 - **Concurrency:** global 16 requests in flight, per host 2 (configurable,
   §5.7.2). The worker polls every 5 s for `status='pending' AND
   next_attempt_at <= now`, ordered by `next_attempt_at`.
@@ -740,11 +772,11 @@ ignored (no secure mode in the MVP).
 | `408`, `425`, `429` | retry; honour `Retry-After` (capped at 24 h) |
 | `5xx`, timeout, DNS, TLS or connect error | retry; host failure |
 
-- **Retry schedule** (delay after failed attempt n, ±20 % jitter):
+- **Retry schedule** (±20 % jitter):
 
-| Attempt | Delay before next | Cumulative |
+| Attempt | Delay before this attempt | Cumulative |
 |---|---|---|
-| 1 | – (immediate) | 0 |
+| 1 | 0 (immediate) | 0 |
 | 2 | 1 min | 1 min |
 | 3 | 5 min | 6 min |
 | 4 | 15 min | 21 min |
@@ -760,9 +792,13 @@ ignored (no secure mode in the MVP).
     resets `consecutive_failures` and clears `unavailable_since`.
   - **Degraded:** after 5 consecutive host failures across all jobs, pending
     jobs for the host wait; one probe job is sent per `next_probe_at` (1 h,
-    then 6 h, then every 24 h). Waiting jobs do not use up attempts.
-  - **Unavailable:** no success for 7 days → no new jobs for the host; one
-    probe per day continues; old jobs become `failed` after 3 days.
+    then 6 h, then every 24 h; `probe_count` selects the step). Waiting jobs
+    do not use up attempts.
+  - **Unavailable:** 7 days after `first_failure_at` without any success, the
+    host becomes unavailable (`unavailable_since`): no new jobs are created
+    for it; the daily probe continues.
+  - **Maximum job age:** independent of host state, a job older than 3 days
+    (`created_at`) becomes `failed`.
   - **Recovery:** any successful delivery, or any validly signed inbound
     request from the host, clears the state; waiting jobs become due, spread
     over 10 minutes.
@@ -771,7 +807,7 @@ ignored (no secure mode in the MVP).
 - **Cleanup:** daily, `done` jobs older than 24 h and `failed` jobs older than
   7 days are deleted.
 - **Shutdown:** on SIGTERM the worker stops claiming and waits up to 15 s for
-  requests in flight.
+  requests in flight, in parallel with the HTTP drain (§5.7.1).
 
 ### 5.7 Operations
 
@@ -785,12 +821,17 @@ ignored (no secure mode in the MVP).
   - `clubpub healthcheck [CONFIG]`: calls `/healthz` on `listen`, exit 0 or 1
     (the container image has no shell);
   - `clubpub backup [CONFIG] [--out PATH]`;
-  - `clubpub admin create <email>` (prompts for the password);
+  - `clubpub admin create <email>` (prompts for the password; sets
+    `email_verified_at` to now, no mail);
   - `clubpub admin reset-password <email>` (prints a one-time reset link).
-- Migrations run on startup before the listener opens; a failure aborts with a
-  non-zero exit.
-- Graceful shutdown on SIGTERM/SIGINT: stop accepting, finish requests (10 s),
-  stop the workers (§5.6), checkpoint the WAL, exit.
+- Startup order: load and validate the configuration; open the database;
+  check `domain` against the instance row (§5.3), abort if it differs; write
+  the pre-migration backup if migrations are pending (§5.7.5); run
+  migrations; sync the instance row; open the listener. A failure at any step
+  aborts with a non-zero exit.
+- Graceful shutdown on SIGTERM/SIGINT: stop accepting; finish HTTP requests
+  (10 s) and drain the workers (15 s, §5.6) in parallel; checkpoint the WAL;
+  exit. Total at most about 20 s; the systemd unit allows 30 s.
 
 #### 5.7.2 Configuration
 
@@ -811,13 +852,14 @@ registration_open = true
 bbox = [6.35, 49.1, 7.41, 49.64]   # [min_lon, min_lat, max_lon, max_lat], §5.11.6
 
 [web]                          # web UI URLs for `url`, 303 redirects, mails
-base_url = "https://vereine.example"   # same host as domain (§5.4)
+base_url = "https://vereine.example"   # scheme://domain only, no path or trailing slash (§5.3)
 club = "/verein/{slug}"
 event = "/termin/{uuid}"
 note = "/mitteilung/{uuid}"
 verify_email = "/registrieren/bestaetigen?token={token}"
 reset_password = "/passwort-zuruecksetzen?token={token}"
 login = "/anmelden"
+forgot_password = "/passwort-vergessen"
 admin_club = "/admin/vereine/{id}"
 admin_reports = "/admin/meldungen"
 
@@ -848,7 +890,10 @@ keep_weekly = 8
 ```
 
 `[web]` lets anyone run the backend with their own UI: the paths are templates
-with `{slug}`, `{uuid}` and `{token}`.
+with `{slug}`, `{uuid}`, `{token}` and `{id}` (= `actor.id`). `[web]
+base_url` must equal `{base_url}` (§5.3); the backend refuses to start
+otherwise. Config key `[instance] timezone` is stored as
+`instance.default_timezone`.
 
 #### 5.7.3 Backup, logging, privacy
 
@@ -867,7 +912,9 @@ with `{slug}`, `{uuid}` and `{token}`.
 
 `docs/install.md` describes: download binary; create user `clubpub` and
 `/var/lib/clubpub`; copy `config.example.toml` to `/etc/clubpub/config.toml`
-and set `domain` and `[legal]`; install the reference UI files and
+and set `domain`, `data_dir = "/var/lib/clubpub"`, `admin_email` and
+`[legal]`; copy `docs/terms.example.md` to `/var/lib/clubpub/terms.md` and
+adapt it; install the reference UI files and
 `saarland.pmtiles` to `/srv/clubpub-web`; install the systemd unit and
 Caddyfile; `systemctl enable --now clubpub caddy`; `curl https://DOMAIN/healthz`;
 `clubpub admin create`. Minimal Caddyfile:
@@ -896,7 +943,7 @@ vereine.example {
 ```
 
 Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
-/etc/clubpub/config.toml`, `Restart=on-failure`, `TimeoutStopSec=20`,
+/etc/clubpub/config.toml`, `Restart=on-failure`, `TimeoutStopSec=30`,
 `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
 `PrivateTmp=yes`, `ReadWritePaths=/var/lib/clubpub`.
 
@@ -910,8 +957,9 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
 - **Upgrade:** stop the service, replace the binary, start it. Migrations are
   forward-only. If migrations are pending, the backend first writes
   `backups/pre-migrate-{old_version}-{timestamp}.sqlite` with `VACUUM INTO`,
-  then migrates; a failed migration leaves the database unchanged
-  (transaction) and the process exits non-zero. Downgrades are not supported;
+  then migrates. Each migration runs in its own transaction; if one fails,
+  earlier ones of the same upgrade stay applied and the process exits
+  non-zero – restore the pre-migration backup and use the old binary. Downgrades are not supported;
   rolling back means restoring the pre-migration backup with the old binary.
 - **New configuration keys** always have defaults, except where a release
   note says otherwise; unknown keys are rejected (typos surface at startup).
@@ -996,9 +1044,9 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   (AC-13). An event starting in the past cannot be created.
 - **AC-25** `<script>` and event-handler attributes are removed from club,
   event and note text and from stored inbox items; length limits are enforced.
-- **AC-26** A suspended club answers `410` on its AS2 URLs, is absent from the
-  API lists and feeds, gets no new deliveries, and nothing is federated;
-  unsuspending restores it.
+- **AC-26** A suspended club answers `403` (not `410`) on its AS2 URLs and
+  inbox, is absent from the API lists and feeds, gets no new deliveries, and
+  nothing is federated; unsuspending restores it.
 - **AC-27** Deleting a club sends `Delete{Group}` to club and relay followers,
   purges its data and keeps the slug reserved.
 - **AC-28** A domain block rejects inbound activities, creates no deliveries,
@@ -1057,8 +1105,11 @@ For `/karte.geojson`, `/termine.ics`, `/v/{slug}.ics`, `/termine.rss`,
 | `limit` | integer | per endpoint | Maximum number of events |
 
 Unknown parameters are ignored. Unknown category, malformed date, `to < from`
-or a window over 366 days → `400` with a plain-text reason. Dates never remove
-clubs from `/karte.geojson`.
+or an explicitly given window (`from`/`to`) over 366 days → `400` with a
+plain-text reason; endpoint default windows are exempt. Dates never remove
+clubs from `/karte.geojson`. For `/api/v1` lists the same parameters apply
+except `limit` (paging uses `page`/`per_page`), and errors are JSON `400
+invalid_parameter` with `fields` (§5.10.1).
 
 #### 5.9.2 Visibility and "upcoming"
 
@@ -1076,13 +1127,13 @@ clubs from `/karte.geojson`.
   `FeatureCollection` of `Point` features, coordinates `[lon, lat]` in WGS 84
   rounded to 5 decimals. Feature `id` is `club:{slug}` or `event:{uuid}`.
 - Clubs: active with coordinates. Properties `type: "club"`, `slug`, `name`,
-  `url` (web UI), `category`, `locality`, `upcoming_count`.
+  `url` (web UI), `category`, `locality`, `upcoming_event_count`.
 - Events: club active, not deleted, not cancelled, within the window. Postponed
   events are included with their `status`. Coordinates: event's own, else the
-  club's (`location_source: "club"`); without either the event is omitted.
+  club's (`coordinates_source: "club"`); without either the event is omitted.
   Properties `type: "event"`, `uuid`, `name`, `url`, `club_slug`, `club_name`,
   `category` (effective), `start`, `end` (RFC 3339 UTC, may be null), `all_day`,
-  `timezone`, `status`, `location_name`, `locality`, `location_source`.
+  `timezone`, `status`, `location_name`, `locality`, `coordinates_source`.
 - `limit` default 500, maximum 1000 events; clubs are not limited.
 - Order: events by `start_time`, then `uuid`; clubs by `slug`.
 - `Cache-Control: public, max-age=60`, strong `ETag`, `304` on `If-None-Match`.
@@ -1094,7 +1145,7 @@ clubs from `/karte.geojson`.
   lines folded at 75 octets, TEXT values escaped.
 - Calendar: `VERSION:2.0`, `PRODID:-//ClubPub//{domain}//DE`,
   `CALSCALE:GREGORIAN`, `METHOD:PUBLISH`, `X-WR-CALNAME` (club or instance
-  name), `X-WR-CALDESC`, `X-WR-TIMEZONE:Europe/Berlin`,
+  name), `X-WR-CALDESC`, `X-WR-TIMEZONE:{[instance] timezone}`,
   `REFRESH-INTERVAL;VALUE=DURATION:PT1H`, `X-PUBLISHED-TTL:PT1H`.
 - Default window: today − 30 days to today + 365 days (overridden by §5.9.1);
   `limit` default 2000, maximum 5000.
@@ -1112,8 +1163,10 @@ clubs from `/karte.geojson`.
 #### 5.9.5 RSS: `GET /termine.rss`, `GET /v/{slug}.rss`
 
 RSS 2.0, `Content-Type: application/rss+xml; charset=utf-8`. Items are events
-and notes, newest `published` first, 50 items (`limit` maximum 100), no date
-window, cancelled and deleted items omitted. Item: `guid isPermaLink="false"`
+and notes, newest `published` first, 50 items (`limit` maximum 100),
+cancelled and deleted items omitted. No date window by default; `from`/`to`
+apply only when given and filter events by the event window. Notes ignore
+dates and are filtered by `category` and `place` of their club. Item: `guid isPermaLink="false"`
 = object id; `link` = web UI URL; `pubDate` = `published` (RFC 822); `title`
 = `12.06.2027 – Sommerfest` for events, the first 80 characters for notes;
 `description` = escaped content; `category` = German label. Channel: `title`,
@@ -1172,10 +1225,15 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 - Same origin only in the MVP: the web UI and the API share the domain through
   the reverse proxy (§5.7.4). No CORS headers. Other origins are Phase 2 (Q-09).
 - Authentication by session cookie (§5.11.2).
-- CSRF: every non-GET request must have `Content-Type: application/json` and
-  an `Origin` equal to `[web] base_url` (or `Sec-Fetch-Site: same-origin`);
-  otherwise `403`. Browsers cannot send such a request cross-site without a
-  CORS preflight, which the API never grants.
+- CSRF: every non-GET request must have `Content-Type: application/json` (or
+  `application/merge-patch+json` for `PATCH`; parameters such as `charset`
+  are ignored) and an `Origin` equal to `[web] base_url` (or `Sec-Fetch-Site:
+  same-origin`); otherwise `403 csrf_failed`. Body-less requests (logout,
+  `DELETE`, `…/cancel`, `approve`) send the same `Content-Type` with an empty
+  body. Browsers cannot send such a request cross-site without a CORS
+  preflight, which the API never grants. This protects browser sessions only;
+  non-browser clients can set any `Origin`, which is fine because they have
+  no victim's cookie.
 - `Cache-Control: no-store` on all responses that depend on the session.
 
 #### 5.10.3 Endpoints
@@ -1184,7 +1242,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 
 | Method, path | Purpose |
 |---|---|
-| `GET /api/v1/instance` | Name, description, domain, region, `registration_open`, legal data from `[legal]`, `smtp_enabled` |
+| `GET /api/v1/instance` | Name, description, domain, region, `bbox`, `registration_open`, legal data from `[legal]`, `smtp_enabled`, `declaration: {version, text}` |
 | `GET /api/v1/categories` | §5.9.6 with labels |
 | `GET /api/v1/terms` | Terms of use: `{version, text}` (§5.13) |
 | `GET /api/v1/clubs` | Active clubs; `category`, `place`, `q` (name), paging |
@@ -1228,7 +1286,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 |---|---|
 | `GET /api/v1/admin/stats` | Pending clubs, open reports, failing hosts |
 | `GET /api/v1/admin/clubs?status=` | Clubs by status, including declaration and register data |
-| `GET /api/v1/admin/clubs/{id}` | Detail |
+| `GET /api/v1/admin/clubs/{id}` | Detail; `{id}` = `actor.id` |
 | `POST /api/v1/admin/clubs/{id}/approve`, `/reject`, `/suspend`, `/unsuspend` | With `reason` for reject and suspend |
 | `DELETE /api/v1/admin/clubs/{id}` | Club deletion |
 | `GET /api/v1/admin/reports`, `GET /api/v1/admin/reports/{id}` | Reports |
@@ -1236,7 +1294,7 @@ it unless it sets its own. Output to Mobilizon uses the upper-case id
 | `GET`, `POST /api/v1/admin/domain-blocks`; `DELETE /api/v1/admin/domain-blocks/{domain}` | Domain blocks |
 | `GET /api/v1/admin/hosts` | `host_health` entries |
 | `GET /api/v1/admin/audit-log` | Read-only |
-| `GET /api/v1/admin/mail` | `pending_mail` when SMTP is absent |
+| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends) |
 
 #### 5.10.4 Requirements for a web UI
 
@@ -1273,7 +1331,7 @@ UTC), `url`. `?` marks optional fields (may be absent or `null`).
 | `slug`, `handle`, `name` | |
 | `ap_id`, `url` | backend id, web UI URL |
 | `summary_html` | generated HTML (§5.11.4) |
-| `category` | slug, `null` if unset |
+| `category` | slug, always set |
 | `legal_form` | `ev` or `nev` |
 | `register_nr?`, `register_court?`, `website?` | |
 | `address` (`Address`), `location?` (`Location`) | |
@@ -1306,7 +1364,7 @@ so the admin can re-check.
 | `start_local`, `end_local?` | timed: `local_datetime`; all-day: `date`, `end_local` inclusive |
 | `timezone` | IANA |
 | `status` | `scheduled`, `cancelled`, `postponed` |
-| `location` | `{name?, address: Address, location?: Location, source: "event" \| "club"}` with the club fallback applied (§5.9.2) |
+| `location` | `{name?, address: Address, location?: Location, address_source: "event" \| "club", coordinates_source: "event" \| "club" \| null}` with the club fallback applied (§5.11.6); `name` never falls back |
 | `published`, `updated?`, `likes_count`, `announces_count` | |
 
 `EventOwn` (`/api/v1/me/events…`) = `EventPublic` plus `description` (plain
@@ -1330,10 +1388,13 @@ optional):
 | `location` | optional `Location` inside `bbox` |
 | `status` | `PATCH` only: `scheduled` or `postponed`; cancelling uses `POST …/cancel` |
 
-Local times are converted with `timezone`. A local time that does not exist
-(spring DST gap) → `422 invalid_local_time`; an ambiguous one (autumn) takes
-the earlier instant. Duration over 14 days → `422 too_long_duration`. Creating
-an event that starts before now → `422 start_in_past`. Response: `201` with
+Local times are converted with `timezone`. Errors are `422
+validation_failed` with these field codes: a local time that does not exist
+(spring DST gap) → `fields.start_local` or `fields.end_local` =
+`invalid_local_time`; an ambiguous one (autumn) takes the earlier instant.
+Duration over 14 days → `fields.end_local = too_long_duration`. Creating an
+event that starts before now → `fields.start_local = start_in_past`. A
+`PATCH` on a cancelled or deleted event → `409 invalid_state` (§5.11.3). Response: `201` with
 `EventOwn` and `Location` header.
 
 **Announcement**
@@ -1358,7 +1419,7 @@ an event that starts before now → `422 start_in_past`. Response: `201` with
 
 | Request | Body | Response |
 |---|---|---|
-| `POST /auth/register` | `name`, `slug`, `legal_form`, `register_nr?`, `register_court?`, `category`, `address` (all three fields required), `website?`, `email`, `password`, `declaration_accepted: true`, `declaration_version`, `website_url` (honeypot, must be empty) | `201` `{status: "pending"}`; a filled honeypot gets the same response and nothing is stored |
+| `POST /auth/register` | `name`, `slug`, `legal_form`, `register_nr?`, `register_court?`, `category`, `address` (all three fields required), `location?`, `website?`, `email`, `password`, `declaration_accepted: true`, `declaration_version`, `terms_version`, `website_url` (honeypot, must be empty) | `201` `{status: "pending"}` – also when the email is already registered (then nothing is stored and M-12 goes to that address) or the honeypot is filled (nothing stored, no mail) |
 | `POST /auth/verify-email` | `token` | `204` |
 | `POST /auth/login` | `email`, `password` | `200` `Me`, sets the cookie |
 | `POST /auth/logout` | – | `204` |
@@ -1366,7 +1427,7 @@ an event that starts before now → `422 start_in_past`. Response: `201` with
 | `POST /auth/password/forgot` | `email` | `202` always |
 | `POST /auth/password/reset` | `token`, `password` | `204` |
 | `PUT /me/password` | `current`, `new` | `204` |
-| `PUT /me/email` | `email`, `password` | `202` (verification mail; the old address stays until verified) |
+| `PUT /me/email` | `email`, `password` | `202` (M-01 to the new address via a `change_email` token; the old address stays until verified; if the new address is taken, M-12 goes to it instead and nothing changes) |
 | `DELETE /me/club` | `slug`, `password` | `202` |
 
 `Me`: `{email, email_verified, is_admin, club: {slug, name, status} | null}`.
@@ -1374,8 +1435,10 @@ Login before the email is verified → `403 email_not_verified` (checked only
 after the password is correct, so it reveals nothing to strangers). A pending
 or rejected club can log in and sees its status; it cannot create events or
 notes (`403 forbidden`).
-`GET /api/v1/instance` returns the current `declaration_version` and its text
-so the UI shows exactly the stored wording (§5.11.1).
+`GET /api/v1/instance` returns `declaration: {version, text}` – the
+self-declaration wording of §5.11.1, a constant in code with a version string
+– so the UI shows exactly what is stored. The terms of use have their own
+`terms_version` (§5.13, `GET /api/v1/terms`).
 
 **Report**
 
@@ -1388,7 +1451,7 @@ so the UI shows exactly the stored wording (§5.11.1).
 
 | Resource | Fields |
 |---|---|
-| `AdminClub` | `ClubOwn` + `id`, `email`, `email_verified_at?`, `declaration`, `declaration_version`, `declared_at`, `flags: ["postal_code_outside_region", …]`, `created_at` |
+| `AdminClub` | `ClubOwn` + `id`, `email`, `email_verified_at?`, `declaration`, `declaration_version`, `terms_version`, `declared_at`, `flags: ["postal_code_outside_region", …]`, `created_at` |
 | `AdminReport` | all `report` columns; `target` resolved to `ClubRef`/`EventPublic`/`NotePublic` or the remote URI |
 | `DomainBlock` | `domain`, `reason`, `public_note?`, `created_at`, `created_by` |
 | `HostHealth` | all `host_health` columns plus `pending_jobs` |
@@ -1411,7 +1474,7 @@ nested fields, e.g. `address.postal_code`) to codes. The UI translates them.
 | 401 | `unauthenticated`, `invalid_credentials` | no session; wrong email or password (same for both) |
 | 403 | `forbidden`, `csrf_failed`, `registration_closed`, `club_suspended`, `email_not_verified` | |
 | 404 | `not_found` | also for objects of other clubs |
-| 409 | `slug_taken`, `email_taken`, `already_cancelled` | |
+| 409 | `invalid_state` | action not allowed in the current state (§5.11.3, §5.11.5) |
 | 410 | `gone` | deleted object |
 | 413 | `payload_too_large` | |
 | 422 | `validation_failed` (details in `fields`), `invalid_token`, `token_expired` | |
@@ -1419,11 +1482,11 @@ nested fields, e.g. `address.postal_code`) to codes. The UI translates them.
 | 500 | `internal` | no details in the body |
 
 Field codes: `required`, `too_short`, `too_long`, `invalid_format`,
-`invalid_choice`, `slug_reserved`, `slug_taken`, `outside_region`,
+`invalid_choice`, `slug_reserved`, `slug_taken` (with `422 validation_failed`), `outside_region`,
 `end_before_start`, `start_in_past`, `too_long_duration`,
 `invalid_local_time`, `invalid_timezone`, `password_too_short`,
 `password_too_long`, `password_blocked`, `must_be_https`, `must_be_true`,
-`incomplete_location`.
+`incomplete_location`, `outdated` (stale `declaration_version` or `terms_version`).
 
 ### 5.11 Accounts, registration, content and moderation
 
@@ -1471,36 +1534,81 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
   Secure; SameSite=Lax; Path=/`), only its SHA-256 in `session`. Idle timeout
   8 h, absolute 30 days; admin 2 h idle, 12 h absolute. New session on login;
   password change or reset revokes all other sessions.
-- **Rate limits:** login 5 failures per account per 15 min, then `429` with
-  growing backoff (`account.failed_logins`, `locked_until`); per IP in memory
-  only. Registration 3 per IP per hour, reports 5 per IP per hour, reset
-  requests 3 per account per hour.
+- **Rate limits:** failed logins are counted per normalised email address
+  (in memory, keyed by SHA-256 of the lowercased address), whether or not an
+  account exists; the 6th failure within 15 min gives `429` for 15 min, the
+  same for known and unknown addresses. Additionally per IP in memory. A
+  successful login resets the counter. Registration 3 per IP per hour,
+  reports 5 per IP per hour, reset requests 3 per address per hour.
 - **Tokens:** 256-bit random, stored hashed in `token`, single use; reset
-  valid 1 h, verification 24 h. Responses never reveal whether an email exists.
+  valid 1 h, verification 24 h. Responses of login, registration, email change
+and password reset never reveal whether an email exists.
 
 #### 5.11.3 Event and announcement lifecycle
 
 | Action (API) | DB change | Federated |
 |---|---|---|
 | Create event | insert, `status=scheduled` | `Create{Event}` to club followers; relay `Announce` |
-| Edit event | update, `updated=now`, `sequence+1` | `Update{Event}`, debounced 60 s, at most 10 per event per hour |
+| Edit event | update, `updated=now`, `sequence+1`, `federate_after` = now + 60 s | one `Update{Event}` when `federate_after` is reached; edits in between are coalesced. At most 10 `Update`s per event per hour: further edits move `federate_after` to the next free slot, so the last state is always sent |
 | Cancel | `status=cancelled`, `sequence+1` | `Update{Event}` with `CANCELLED` |
 | Postpone | `PATCH` with new times and/or `status=postponed`, `sequence+1`; `previous_start_time` per §5.4.3 | `Update{Event}` with `previousStartTime` |
 | Delete event | `deleted=now`, content cleared | `Delete` with `Tombstone`; `410` |
 | Create announcement | insert `note` | `Create{Note}` |
 | Delete announcement | `deleted=now` | `Delete` with `Tombstone`; `410` |
 
-An event cannot start in the past at creation; past events may be edited or
-deleted but not cancelled. An event lasts at most 14 days. Suspended clubs
-cannot change anything.
+An event cannot start in the past at creation. An event lasts at most 14
+days. Suspended clubs cannot change anything.
+
+**Event states:**
+
+| From | Allowed | Not allowed (`409 invalid_state`) |
+|---|---|---|
+| `scheduled` | edit, → `postponed`, cancel (if not yet ended), delete | – |
+| `postponed` | edit, → `scheduled`, cancel (if not yet ended), delete | – |
+| `cancelled` | delete | edit, un-cancel, cancel again |
+| deleted | – | everything (`410`) |
+
+A past event (ended) may be edited or deleted, but not cancelled.
 
 #### 5.11.4 Content
 
 Input is plain text: blank line = paragraph, newline = `<br>`, bare `https://`
 URLs become links. The server escapes and builds the HTML and passes it
-through `ammonia` with the whitelist of §5.4. Incoming inbox content is
-sanitized the same way. Limits: event name 3–200, location name 150, event
+through `ammonia` (§5.4). Remote HTML is stored only in `inbox_item` (and
+names in `remote_actor`, stored as plain text); it is sanitized with the
+incoming whitelist of §5.4 before storing. Limits: event name 3–200, location name 150, event
 description 5000, announcement 500, club summary 500 characters.
+
+#### 5.11.5 Moderation (F-08)
+
+- **Reports:** visitors report a club, event or announcement with a reason and
+  a comment (max 1000) and an optional contact email; no IP is stored. Clubs
+  report remote inbox items. Incoming `Flag` creates a report with
+  `source=federation`; duplicates (same `id`) are dropped.
+- **Forwarding:** for a report about remote content, the admin may forward a
+  `Flag` to the origin server, signed by the relay actor, with only the object
+  URIs and a neutral comment, never the reporter. Default off.
+- **Suspend** (reversible): status `suspended` with reason. The club's AS2
+  URLs and inbox answer `403` (§5.2), WebFinger `404`; it disappears from the
+  API lists and feeds; no new deliveries. Remote copies stay as they were. **Nothing is federated**, data
+  and keys are kept, unsuspend restores everything (no replay). The club can
+  log in and sees the reason.
+- **Delete club** (irreversible; club or admin): `Delete{Group}` (§5.6), then
+  events, notes, followers, inbox items, account and sessions are purged; the
+  `actor` row stays with status `deleted` (slug reserved, `410`).
+- **Domain block:** domain, internal reason, optional public note. Inbound
+  activities from the domain (and subdomains) get `403`; no deliveries or
+  fetches; pending jobs become `failed`; its followers and inbox items are
+  deleted. Unblocking restores nothing.
+- **Club states:** `pending` → `active` (approve) or `rejected` (reject);
+  `active` → `suspended`; `suspended` → `active` (unsuspend); `pending`,
+  `active`, `suspended` → `deleted`. Rejected clubs are purged after 30 days.
+  Any other admin action → `409 invalid_state`.
+- **Audit log:** approve, reject, suspend, unsuspend, delete (by admin or by
+  the club), block, unblock, resolve report, changes of `legal_form`,
+  `register_nr` or `register_court`, admin login, failed admin login, and the
+  CLI commands `admin create` and `admin reset-password`. Append-only; the
+  entry survives deletion of the account (§5.3).
 
 #### 5.11.6 Locations
 
@@ -1517,9 +1625,10 @@ description 5000, announcement 500, club summary 500 characters.
   ask for it.
 - **Event location:** an event may set its own `location_name`, `address`
   and `location`. Missing parts are filled from the club at read time
-  (§5.9.2) and marked with `location.source = "club"` in the API. The
-  fallback applies field-group-wise: if the event has any address field, the
-  whole address is the event's; likewise for coordinates.
+  (§5.9.2) and marked in the API with `address_source` and
+  `coordinates_source` (§5.10.5). The fallback applies per group: if the
+  event has any address field, the whole address is the event's; likewise
+  for coordinates. `location_name` never falls back.
 - `osm_ref` is reserved for Phase 2 and not exposed in the API.
 
 #### 5.11.7 Mails
@@ -1542,7 +1651,8 @@ the binary); a UI cannot change them. Placeholders in `{…}`; `{instance}` is
 | M-08 | Password changed or reset | account | `{instance}: Ihr Passwort wurde geändert` |
 | M-09 | Email changed | old address | `{instance}: Ihre E-Mail-Adresse wurde geändert` |
 | M-10 | Club deleted | last address | `{instance}: Ihr Verein wurde gelöscht` |
-| M-11 | New report | `admin_email`, at most one mail per hour listing all new reports | `{instance}: Neue Meldungen ({count})` |
+| M-11 | New report | `admin_email`, at most one mail per hour listing all reports with `notified_at` NULL, which are then set | `{instance}: Neue Meldungen ({count})` |
+| M-12 | Registration or email change with an address that is already registered | that address | `{instance}: Registrierungsversuch mit Ihrer E-Mail-Adresse` |
 
 Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
 
@@ -1574,35 +1684,16 @@ Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
   die Server im Fediverse gemeldet; Kopien auf fremden Servern können wir
   nicht technisch zurückholen.“
 - **M-11:** „Es gibt {count} neue Meldungen: {list}. Bearbeiten: {admin_link}“ (`[web] admin_reports`)
+- **M-12:** „Jemand hat versucht, mit Ihrer E-Mail-Adresse ein Konto bei
+  {instance} anzulegen oder sie einem anderen Konto zuzuordnen. Ihr Konto
+  bleibt unverändert. Haben Sie Ihr Passwort vergessen? {reset_link}. Waren
+  Sie das nicht, können Sie diese E-Mail ignorieren.“ – at most one M-12 per
+  address per 24 h.
 
 No mail goes out for a reset request to an unknown address, and the API
 answer is the same either way (§5.11.2). Mail sending runs asynchronously
 after the database change; a failed send is retried 3 times over 30 minutes,
 then logged (without the address) and stored in `pending_mail`.
-
-#### 5.11.5 Moderation (F-08)
-
-- **Reports:** visitors report a club, event or announcement with a reason and
-  a comment (max 1000) and an optional contact email; no IP is stored. Clubs
-  report remote inbox items. Incoming `Flag` creates a report with
-  `source=federation`; duplicates (same `id`) are dropped.
-- **Forwarding:** for a report about remote content, the admin may forward a
-  `Flag` to the origin server, signed by the relay actor, with only the object
-  URIs and a neutral comment, never the reporter. Default off.
-- **Suspend** (reversible): status `suspended` with reason. The club's AS2 URLs
-  answer `410`, WebFinger `404`; it disappears from the API lists and feeds;
-  its inbox answers `410`; no new deliveries. **Nothing is federated**, data
-  and keys are kept, unsuspend restores everything (no replay). The club can
-  log in and sees the reason.
-- **Delete club** (irreversible; club or admin): `Delete{Group}` (§5.6), then
-  events, notes, followers, inbox items, account and sessions are purged; the
-  `actor` row stays with status `deleted` (slug reserved, `410`).
-- **Domain block:** domain, internal reason, optional public note. Inbound
-  activities from the domain (and subdomains) get `403`; no deliveries or
-  fetches; pending jobs become `failed`; its followers and inbox items are
-  deleted. Unblocking restores nothing.
-- **Audit log:** approve, reject, suspend, unsuspend, delete, block, unblock,
-  resolve report, admin login and failed admin login. Append-only.
 
 ### 5.12 Inbound limits and security
 
@@ -1617,7 +1708,8 @@ then logged (without the address) and stored in `pending_mail`.
   deliveries: `https` only and port 443; DNS resolved first, refusing
   loopback, private (RFC 1918), link-local, CGNAT, ULA, multicast and
   unspecified addresses, then connecting to the checked address; no
-  credentials in URLs; at most 3 redirects, each re-checked; response max
+  credentials in URLs; redirects (1 for fetches, 3 for deliveries) each
+  re-checked; response max
   1 MiB; fetched actors cached, refetched at most every 5 min per URL.
   `debug = true` disables the address checks and allows `http`.
 - **Clock:** the server clock must be synchronised (NTP, e.g.
@@ -1651,8 +1743,13 @@ then logged (without the address) and stored in `pending_mail`.
 | Contact email, password hash | `account` | while the club exists |
 | Club data entered by the club | `actor`, `event`, `note` | controlled by the club; purged on deletion |
 | Follower URIs | `follower` | until `Undo`, remote `Delete`, block or club deletion |
-| Cached remote actors | `remote_actor` | refreshed; purged 30 days after last use |
+| Cached remote actors | `remote_actor` | refreshed; purged 30 days after `last_used_at` (set when the actor follows, reacts, writes to an inbox or is shown) |
 | Inbox items | `inbox_item` | until deleted by the club or club deletion |
+| Reactions | `object_reaction` | until `Undo`, remote actor deletion, or deletion of the object |
+| Reports | `report` | `contact_email` cleared on resolution; resolved or dismissed reports deleted after 1 year |
+| Host health | `host_health` | rows without failures and without activity for 30 days deleted |
+| Rejected registrations | `actor`, `account` | 30 days after rejection |
+| Unverified registrations | `actor`, `account` | 3 days |
 | Delivery payloads | `delivery_job` | `done` 24 h, `failed` 7 days |
 | Received activity ids, inbound queue | `received_activity`, `inbox_queue` | 7 days |
 | Tombstones | `event`, `note` | 90 days |

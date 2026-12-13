@@ -44,7 +44,8 @@ activity is durably stored.
 - Processing is **at-least-once**: a crash between running a handler and
   marking the row `done` repeats the handler. All handlers must be idempotent
   (e.g. `Follow` upserts, `Undo` of a missing follow is a no-op, `inbox_item`
-  has a unique `activity_id`).
+  is unique per `(activity_id, actor_id)`, so one Note can reach several
+  clubs).
 - Effects are delayed by the worker's polling interval; nothing in the
   protocol depends on immediate processing.
 - A `failed` row is a dead letter for the admin; the sender is not informed.

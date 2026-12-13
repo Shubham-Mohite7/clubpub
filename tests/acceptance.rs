@@ -536,3 +536,24 @@ async fn ac28_domain_block_and_audit_log() {
 async fn ac29_reports_from_visitors_and_flags() {
     todo!("write together with the feature (spec §5.11.5)");
 }
+
+/// AC-30: Starting with pending migrations writes a pre-migration backup
+/// first; starting with a changed `domain` aborts and leaves the database
+/// unchanged.
+///
+/// Spec: §5.8 AC-30, §5.7.1, §5.7.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-30 – startup order not built yet"]
+async fn ac30_startup_backup_and_domain_guard() {
+    todo!("write together with the feature (spec §5.7.1, §5.7.5)");
+}
+
+/// AC-31: Every mail trigger produces exactly one mail (or `pending_mail` row)
+/// to the right recipient with a working link, revealing no registration.
+///
+/// Spec: §5.8 AC-31, §5.11.7
+#[tokio::test]
+#[ignore = "spec §5.8 AC-31 – mails not built yet"]
+async fn ac31_mail_triggers_send_one_mail_each() {
+    todo!("write together with the feature (spec §5.11.7)");
+}

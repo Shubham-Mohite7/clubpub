@@ -3,7 +3,7 @@
 Every task refers to its section in `docs/spec.md`. Order per task: check or
 extend the spec → test (enable AC-xx from §5.8 or write a unit test) → code.
 Status: `[ ]` open, `[~]` scaffold/stub exists or needs alignment with
-spec revision 2, `[x]` done.
+the current spec (revision 3), `[x]` done.
 
 ## 0. Scaffold and housekeeping
 
@@ -22,18 +22,22 @@ spec revision 2, `[x]` done.
       `private_key_pem`, `instance.default_timezone`, relay row created at
       startup); the remaining tables/columns of §5.3 revision 2 follow with
       their features – §5.3
+- [ ] Startup order: `domain` guard against the instance row, pre-migration
+      backup, migrations, instance row sync from `[instance]` – §5.3, §5.7.1, §5.7.5 → **AC-30**
 
 ## 1. MVP features (§4)
 
 ### F-01 Club as Group actor, followable from Mastodon and Mobilizon – §5.2, §5.4.1, §5.5
 
-- [x] Group object per §5.4.1: `url`, `webfinger`, `published`, `following`,
-      `manuallyApprovesFollowers`, `discoverable`, `indexable`, `openness`,
-      `attachment` PropertyValues, extended `@context` – §5.4.1
+- [~] Group object per §5.4.1 – revision 3: `location` also for address-only
+      clubs, `name` = address line, `address` as `PostalAddress`; `@context`
+      gains `sensitive` and `webfinger` – §5.4.1
 - [x] RSA 2048 key pair on actor creation (`db::actors::insert_club`) – §5.3
-- [x] `GET /v/{slug}`: `303` to `[web] club` for browsers; `410` with
-      `Tombstone` for suspended/deleted, `404` for unknown/pending/rejected –
-      §5.2 → **AC-18** (partly)
+- [~] `GET /v/{slug}`: `303` to `[web] club` for browsers; `404` for
+      unknown/pending/rejected; **revision 3:** suspended → `403` without
+      `Tombstone` (deleted stays `410`) – §5.2 → **AC-18** (partly), **AC-26**
+- [ ] Status table of §5.2 for all routes under `/v/{slug}` (outbox,
+      followers, following, inbox, feeds) – §5.2
 - [x] WebFinger: `profile-page` link to the web UI, `self` link type exactly
       `application/activity+json`, `404` also for rejected/deleted – §5.2
 - [x] NodeInfo: `Content-Type: application/json` for the links document, FEP-2677
@@ -45,14 +49,17 @@ spec revision 2, `[x]` done.
 - [ ] Outbox pages with `Create{Event|Note}` – §5.4.5
 - [ ] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
 - [ ] `http_signature_compat(true)`, `signed_fetch_actor` = relay – §5.5.4
-- [ ] `Update{Group}` on profile change – §5.4.1
+- [ ] `Update{Group}` on profile change, id `{actor id}#update-{unix_ms}` – §5.4.1, §5.4.5
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
 
 - [~] Event struct per §5.4.3 (summary line, Mobilizon fields, mapping, floats) – §5.4.3 → **AC-12**
 - [ ] German date/place line formatter – §5.4.3
 - [ ] `GET /e/{uuid}`: AS2, `303`, `410` with Tombstone – §5.2 → **AC-13**
-- [ ] `Create`/`Update`/`Delete{Event}`, cancel, `sequence`, debounce – §5.6, §5.11.3 → **AC-02**, **AC-06**, **AC-24**
+- [ ] `Create`/`Update`/`Delete{Event}`, cancel, `sequence`, coalescing via `federate_after` – §5.6, §5.11.3 → **AC-02**, **AC-06**, **AC-24**
+- [ ] Event state table, `409 invalid_state` – §5.11.3
+- [ ] Postponing with `previous_start_time` / `previousStartTime` – §5.4.3
+- [ ] Location rules: `bbox`, group-wise club fallback, `address_source`/`coordinates_source` – §5.11.6
 - [~] Delivery worker: jobs, sharedInbox bundling, classification, retry
       schedule, claiming, cleanup – §5.6, ADR 0004 → **AC-15**
 - [ ] `host_health` (Q-03) – §5.6 → **AC-15**
@@ -75,7 +82,7 @@ spec revision 2, `[x]` done.
 
 ### F-06 Inbox – §5.5.2
 
-- [ ] `inbox_item` with routing rules and sanitizing – §5.5.2 → **AC-05**, **AC-25**
+- [ ] `inbox_item` (unique per activity and club) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25**
 - [ ] `object_reaction`, `Like`/`Announce`/`Undo` – §5.5.1 → **AC-16**
 - [ ] Inbox endpoints – §5.10.3
 
@@ -85,14 +92,17 @@ spec revision 2, `[x]` done.
 - [ ] Register, verify email, approve, reject – §5.11.1 → **AC-19**
 - [ ] Argon2id, login, rate limit, logout – §5.11.2 → **AC-20**, **AC-21**
 - [ ] CSRF check for the API – §5.10.2 → **AC-22**
-- [ ] Mail sending via SMTP or `pending_mail` – §5.11.1
+- [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 – §5.11.1, §5.11.7 → **AC-31**
+- [ ] Email change via `change_email` token – §5.10.5
+- [ ] Login lockout per email address (in memory) – §5.11.2 → **AC-20**
+- [ ] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
 - [ ] `clubpub admin create`, `admin reset-password` – §5.7.1
 
 ### F-08 Moderation – §5.11.5
 
 - [ ] `report`, `domain_block`, `audit_log` – §5.3
 - [ ] Visitor and club reports, incoming `Flag`, optional forwarding – §5.11.5 → **AC-29**
-- [ ] Suspend/unsuspend – §5.11.5 → **AC-26**
+- [ ] Suspend/unsuspend, club state table – §5.11.5 → **AC-26**
 - [ ] Delete club with `Delete{Group}` – §5.11.5 → **AC-27**
 - [ ] Domain blocks – §5.11.5, §5.12 → **AC-28**
 
@@ -110,17 +120,24 @@ spec revision 2, `[x]` done.
 - [ ] Public endpoints – §5.10.3
 - [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24**
 - [ ] Admin endpoints – §5.10.3
+- [ ] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch; search `q` – §5.10
+- [ ] Data export `GET /api/v1/me/export` – §5.13
 
 ## 2. Operations and security – §5.7, §5.12, §5.13
 
-- [~] Configuration: `[instance]` and `[web]` done (defaults, validation,
-      template helpers); `[legal]`, `[limits]`, `[backup]` still open – §5.7.2
+- [~] Configuration: `[instance]` and `[web]` done; **revision 3:** `[instance]
+      description`, `bbox`; `[web] login`, `forgot_password`, `admin_club`,
+      `admin_reports`; `[web] base_url` must equal `{base_url}` exactly;
+      `[legal]` (incl. `terms_path`), `[limits]`, `[backup]` still open – §5.7.2
 - [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
 - [ ] Graceful shutdown with workers – §5.7.1
 - [ ] Rate limiting and trusted proxies – §5.12
 - [ ] SSRF-safe HTTP client for fetches and deliveries – §5.12
 - [ ] Retention jobs (§5.13 table)
 - [ ] `docs/install.md` with Caddyfile and systemd unit – §5.7.4 → **AC-10**
+- [ ] Clock check at startup (warning) – §5.12
+- [ ] Releases: CHANGELOG, musl binaries, checksums; backups with mode `0600` – §5.7.5
+- [ ] Interop protocol run on staging (`docs/interop/`) – §5.8.1
 
 ## 3. Acceptance criteria → tests (§5.8)
 
@@ -155,6 +172,8 @@ spec revision 2, `[x]` done.
 | AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | ignored |
 | AC-28 | `ac28_domain_block_and_audit_log` | ignored |
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
+| AC-30 | `ac30_startup_backup_and_domain_guard` | ignored |
+| AC-31 | `ac31_mail_triggers_send_one_mail_each` | ignored |
 
 ## Phase 2 and 3
 

@@ -2,100 +2,123 @@
 
 Every task refers to its section in `docs/spec.md`. Order per task: check or
 extend the spec → test (enable AC-xx from §5.8 or write a unit test) → code.
-Status: `[ ]` open, `[~]` scaffold/stub exists, `[x]` done.
+Status: `[ ]` open, `[~]` scaffold/stub exists or needs alignment with
+spec revision 2, `[x]` done.
 
-## 0. Scaffold
+## 0. Scaffold and housekeeping
 
 - [x] Project scaffold, licence, CI, Dockerfile – §2.2, ADR 0002–0006
 - [x] Health endpoint `GET /healthz` – §5.2
 - [x] First schema: `instance`, `actor`, `event`, `follower`, `delivery_job` – §5.3
 - [x] WebFinger: resolve `acct:slug@domain` to active actors [Conv] – §5.2
 - [ ] Automate dependency licence check (`cargo deny`) – §2.2, ADR 0003
-- [ ] Resolve open questions Q-02 to Q-04 – §0.3
-- [ ] Verify the Docker build and the static musl binary – §2.2, §5.7
+- [ ] Q-02 trademark search; Q-05 UI stack; Q-06 operator; Q-07 categories; Q-08 interop test environment – §0.3
+- [ ] Verify the Docker build and the static musl binary; `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1
+- [ ] Remove HTML, templates and embedded static files from the backend
+      (`templates/`, `static/`, `web::assets`, `web::templates`, `askama`,
+      `rust-embed`); move them to the web UI repository – ADR 0009, §2.2
+- [ ] Introduce a `domain` layer between API/federation and `db` – ADR 0009
+- [ ] Migration 2: columns and tables of §5.3 revision 2, seed the relay actor – §5.3
 
 ## 1. MVP features (§4)
 
-### F-01 Club as Group actor, followable from Mastodon and Mobilizon – §4, §5.2, §5.4, §5.5
+### F-01 Club as Group actor, followable from Mastodon and Mobilizon – §5.2, §5.4.1, §5.5
 
-- [x] Serialize the Group object per §5.4 (`federation::actors`) – §5.4
-- [x] Generate a key pair (RSA 2048) when a club is created (`federation::actors::generate_keypair`, `db::actors::insert_club`) – §5.3, §5.5
-- [x] `GET /v/{slug}` with content negotiation (HTML / AS2) – §5.2
-- [x] WebFinger: resolve `acct:slug@domain` to the actor [Conv] – §5.2 → **AC-01**
-- [x] NodeInfo 2.1 [Conv] – §5.2
-- [~] Inbox `POST /v/{slug}/inbox` and shared inbox `POST /inbox` with
-      signature verification [Conv], 401 on missing/invalid signature – §5.5 → **AC-09**
-- [ ] Domain block list and duplicate detection (`received_activity`) on receipt – §5.3, §5.5
-- [ ] `Follow` → automatic `Accept`, store follower; `Undo{Follow}` – §5.5 → **AC-01**, **AC-04**
-- [~] Outbox as `OrderedCollection`, paged – §5.2
-- [x] Followers/following with `totalItems` only (`federation::outbox`) – §5.2
-- [ ] `Update{Person/Group/Service}` updates the `remote_actor` cache – §5.5
-- [ ] `Delete` of a remote actor/object deletes its data – §5.5
+- [~] Group object: add `url`, `webfinger`, `published`, `following`,
+      `manuallyApprovesFollowers`, `discoverable`, `indexable`, `openness`,
+      `attachment`, extended `@context` – §5.4.1
+- [x] RSA 2048 key pair on actor creation (`db::actors::insert_club`) – §5.3
+- [~] `GET /v/{slug}`: replace the HTML page by `303` to `[web] club`; `410`
+      for suspended/deleted – §5.2 → **AC-18**
+- [~] WebFinger: add `profile-page` link; `404` also for rejected/deleted – §5.2
+- [~] NodeInfo: `Content-Type: application/json` for the links document, FEP-2677
+      relay link, `openRegistrations` from config – §5.2 → **AC-11**
+- [x] Followers/following with `totalItems` only – §5.2
+- [ ] Receive pipeline steps 1–8 for club, shared and relay inbox – §5.5.4 → **AC-09**, **AC-14**
+- [ ] `received_activity`, `inbox_queue` and its worker – §5.5.4
+- [ ] `Follow` → `Accept` (embedded Follow), store follower; `Undo{Follow}` – §5.5.1 → **AC-01**, **AC-04**
+- [ ] Outbox pages with `Create{Event|Note}` – §5.4.5
+- [ ] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
+- [ ] `http_signature_compat(true)`, `signed_fetch_actor` = relay – §5.5.4
+- [ ] `Update{Group}` on profile change – §5.4.1
 
-### F-02 Events (Event per FEP-8a8e, Mobilizon-compatible) – §4, §5.4, §5.6
+### F-02 Events – §5.4.3, §5.6, §5.11.3
 
-- [~] Event object per §5.4 (`joinMode: external`, date/place in `content`) – §5.4
-- [ ] Create/update/delete events in the web interface – §5.1, §5.3
-- [ ] `Create{Event}` to followers, `Update{Event}`, `Delete` with `Tombstone` – §5.6 → **AC-02**, **AC-04**, **AC-06**
-- [ ] `GET /e/{uuid}` with content negotiation – §5.2
-- [~] Own delivery queue: create jobs, bundle via sharedInbox, send signed,
-      timeout 10 s, backoff ~3 days – §5.6, ADR 0004 → **AC-02**
+- [~] Event struct per §5.4.3 (summary line, Mobilizon fields, mapping, floats) – §5.4.3 → **AC-12**
+- [ ] German date/place line formatter – §5.4.3
+- [ ] `GET /e/{uuid}`: AS2, `303`, `410` with Tombstone – §5.2 → **AC-13**
+- [ ] `Create`/`Update`/`Delete{Event}`, cancel, `sequence`, debounce – §5.6, §5.11.3 → **AC-02**, **AC-06**, **AC-24**
+- [~] Delivery worker: jobs, sharedInbox bundling, classification, retry
+      schedule, claiming, cleanup – §5.6, ADR 0004 → **AC-15**
+- [ ] `host_health` (Q-03) – §5.6 → **AC-15**
 
-### F-03 Announcements (Note) – §4, §5.3
+### F-03 Announcements – §5.4.4
 
-- [ ] Table `note` (migration) – §5.3
-- [ ] Create an announcement and federate it as `Create{Note}` – §5.4, §5.6
-- [ ] `GET /n/{uuid}` with content negotiation – §5.2
+- [ ] Table `note` – §5.3
+- [ ] `Create{Note}`, `Delete{Note}`; `GET /n/{uuid}` – §5.4.4, §5.2
 
-### F-04 Map and list with filters (category, place, date) – §4, §5.2
+### F-04 Map data – §5.9
 
-- [~] Home page with MapLibre GL and PMTiles – §2.2, ADR 0006
-- [~] `GET /karte.geojson` with active clubs and upcoming events – §5.2 → **AC-07**
-- [ ] Filters by category, place, date (map and list) – §4 → **AC-07** (needs Q-04)
-- [ ] Produce the Saarland tile file and verify the instructions – §2.2, ADR 0006
+- [ ] `GET /karte.geojson` with filters, ETag – §5.9.1–§5.9.3 → **AC-07**
+- [ ] Categories enum with labels and Mobilizon ids – §5.9.6
+- [ ] Map and list in the reference UI (UI repository) – §5.10.4
 
-### F-05 iCal and RSS feed per club and global – §4, §5.2
+### F-05 Feeds – §5.9.4, §5.9.5
 
-- [~] `GET /v/{slug}.ics`, `GET /termine.ics` (RFC 5545) – §5.2 → **AC-08**
-- [~] `GET /v/{slug}.rss` – §5.2
+- [ ] iCal global and per club (crate choice: `icalendar`, ADR) – §5.9.4 → **AC-08**
+- [ ] RSS global and per club – §5.9.5
 
-### F-06 Inbox for mentions and replies – §4, §5.5
+### F-06 Inbox – §5.5.2
 
-- [ ] Table `inbox_item` (migration) – §5.3
-- [ ] Store `Create{Note}` with mention or `inReplyTo` to an own object – §5.5 → **AC-05**
-- [ ] Count `Like`/`Announce` – §5.5
-- [ ] Inbox view in the club account – §5.1
+- [ ] `inbox_item` with routing rules and sanitizing – §5.5.2 → **AC-05**, **AC-25**
+- [ ] `object_reaction`, `Like`/`Announce`/`Undo` – §5.5.1 → **AC-16**
+- [ ] Inbox endpoints – §5.10.3
 
-### F-07 Club registration with self-declaration, approval by admin – §4, §5.1
+### F-07 Registration and accounts – §5.11.1, §5.11.2
 
-- [ ] Table `account` (migration), passwords with Argon2id – §5.1, §5.3
-- [ ] Registration with self-declaration, status `pending` – §5.1, §5.3
-- [ ] Approval by instance admin (`active`), suspension (`suspended`) – §5.1
-- [ ] Login/logout, sessions – §5.1
+- [ ] `account`, `session`, `token`, `pending_mail` – §5.3
+- [ ] Register, verify email, approve, reject – §5.11.1 → **AC-19**
+- [ ] Argon2id, login, rate limit, logout – §5.11.2 → **AC-20**, **AC-21**
+- [ ] CSRF check for the API – §5.10.2 → **AC-22**
+- [ ] Mail sending via SMTP or `pending_mail` – §5.11.1
+- [ ] `clubpub admin create`, `admin reset-password` – §5.7.1
 
-### F-08 Moderation: report, suspend, block servers – §4, §5.5
+### F-08 Moderation – §5.11.5
 
-- [ ] Tables `report`, `domain_block` (migration) – §5.3
-- [ ] Incoming `Flag` into the moderation list – §5.5
-- [ ] Admin: suspend clubs, block servers – §5.1
+- [ ] `report`, `domain_block`, `audit_log` – §5.3
+- [ ] Visitor and club reports, incoming `Flag`, optional forwarding – §5.11.5 → **AC-29**
+- [ ] Suspend/unsuspend – §5.11.5 → **AC-26**
+- [ ] Delete club with `Delete{Group}` – §5.11.5 → **AC-27**
+- [ ] Domain blocks – §5.11.5, §5.12 → **AC-28**
 
-### F-09 Relay actor for Mobilizon instances – §4, §5.2, §5.5
+### F-09 Relay – §5.4.2, §5.5.3
 
-- [~] `GET /relay`, `POST /relay/inbox` [Conv] – §5.2
-- [ ] `Follow` to relay → `Accept`; new/updated public events via `Announce` – §5.5 → **AC-03**
+- [~] `GET /relay`, `POST /relay/inbox` – §5.2
+- [ ] Relay `Follow` → `Accept` and backfill; `Announce` by URI for new events – §5.5.3 → **AC-03**, **AC-11**
+- [ ] `/relay/outbox`, `/relay/followers`, `/relay/announces/{uuid}` – §5.2
 
-## 2. Operations – §5.7
+### F-10 Client API – §5.10
 
-- [~] Load the configuration file (TOML) – §5.7
-- [ ] SQLite online backup – §5.7
-- [ ] IP logs at most 7 days, no tracking – §5.7
-- [ ] Installation guide with Caddy, target under 15 minutes – §5.7 → **AC-10**
+- [ ] API skeleton: error format, paging, OpenAPI generation (crate choice, ADR) – §5.10.1 → **AC-17**
+- [ ] Public endpoints – §5.10.3
+- [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24**
+- [ ] Admin endpoints – §5.10.3
+
+## 2. Operations and security – §5.7, §5.12, §5.13
+
+- [~] Configuration: add `[instance]`, `[web]`, `[legal]`, `[limits]`, `[backup]` – §5.7.2
+- [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
+- [ ] Graceful shutdown with workers – §5.7.1
+- [ ] Rate limiting and trusted proxies – §5.12
+- [ ] SSRF-safe HTTP client for fetches and deliveries – §5.12
+- [ ] Retention jobs (§5.13 table)
+- [ ] `docs/install.md` with Caddyfile and systemd unit – §5.7.4 → **AC-10**
 
 ## 3. Acceptance criteria → tests (§5.8)
 
 | AC | Test in `tests/acceptance.rs` | Status |
 |---|---|---|
-| AC-01 | `ac01_mastodon_finds_club_via_webfinger_and_fetches_actor` (discovery: WebFinger + actor fetch, enabled); `ac01_mastodon_finds_club_via_search_and_can_follow` (Follow/Accept, ignored) | partly – discovery tested, follow ignored |
+| AC-01 | `ac01_mastodon_finds_club_via_webfinger_and_fetches_actor` (enabled); `ac01_mastodon_finds_club_via_search_and_can_follow` | partly |
 | AC-02 | `ac02_new_event_appears_within_one_minute_with_date_and_place` | ignored |
 | AC-03 | `ac03_mobilizon_instance_follows_relay_and_lists_event` | ignored |
 | AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | ignored |
@@ -105,6 +128,25 @@ Status: `[ ]` open, `[~]` scaffold/stub exists, `[x]` done.
 | AC-08 | `ac08_ical_feed_can_be_subscribed` | ignored |
 | AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | ignored |
 | AC-10 | `ac10_installation_in_under_15_minutes` | ignored (manual check) |
+| AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | ignored |
+| AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | ignored |
+| AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | ignored |
+| AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | ignored |
+| AC-15 | `ac15_delivery_retries_and_host_health` | ignored |
+| AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
+| AC-17 | `ac17_openapi_document_lists_implemented_routes` | ignored |
+| AC-18 | `ac18_browser_requests_are_redirected_to_web_ui` | ignored |
+| AC-19 | `ac19_registration_and_approval_flow` | ignored |
+| AC-20 | `ac20_passwords_and_login_rate_limit` | ignored |
+| AC-21 | `ac21_session_cookie_lifecycle` | ignored |
+| AC-22 | `ac22_csrf_protection_on_state_changing_requests` | ignored |
+| AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` | ignored |
+| AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | ignored |
+| AC-25 | `ac25_content_is_sanitized_and_limited` | ignored |
+| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | ignored |
+| AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | ignored |
+| AC-28 | `ac28_domain_block_and_audit_log` | ignored |
+| AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 
 ## Phase 2 and 3
 

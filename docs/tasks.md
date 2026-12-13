@@ -17,7 +17,7 @@ the pilot defers are marked *(MVP)*.
 | P2 | Events: date/place line, Event object, `GET /e/{uuid}`, Create/Update/Delete, cancel, postpone, coalescing; relay Announce, backfill, relay outbox; club outbox pages | §5.4.3, §5.4.5, §5.5.3, §5.6, §5.11.3 | AC-02, AC-03, AC-04, AC-06, AC-11, AC-12, AC-13 |
 | P3 | Announcements (`note`), `GET /n/{uuid}`; `Update{Group}` | §5.4.4, §5.4.1 | AC-18 (rest) |
 | P4 | Categories, `/karte.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
-| P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit tests) |
+| P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
 | P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 |
 | P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
 | P8 | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
@@ -77,8 +77,11 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 - [x] Outbox pages with `Create{Event|Note}`, newest `published` first across both – §5.4.5 → **AC-04** (enabled)
 - [x] `remote_actor` cache, `Update{actor}`, self-`Delete` of actors – §5.5.1
 - [x] `http_signature_compat(true)`, `signed_fetch_actor` = relay, `UrlVerifier`
-      with the `domain_block` list – §5.5.4, §5.12 (full DNS-based SSRF protection
-      incl. rebinding is still open – TODO(§5.12) in `federation::verifier`)
+      with the `domain_block` list – §5.5.4, §5.12
+- [x] SSRF protection with DNS pinning: `SafeResolver` (reqwest `dns::Resolve`)
+      drops forbidden addresses and fails when none is left; used by the
+      delivery client and the library's client (`federation::verifier`,
+      `federation::fetch_client`) – §5.12 (P5)
 - [x] `Update{Group}` on profile change (`domain::club::update_club_profile`, id `{actor id}#update-{unix_ms}`, unique per change; category-only changes are local-only) – §5.4.1, §5.4.5, §5.10.5
 - [ ] `audit_log` for `legal_form`/`register_nr`/`register_court` changes – TODO(§5.10.5 audit, P8) in `domain::club` – §5.10.5, §5.3
 
@@ -160,15 +163,22 @@ AC-31), report form, `Flag` handling and admin API (AC-29).
 
 - [~] Configuration: `[instance]` (incl. `description`, `bbox`) and `[web]`
       (incl. `login`, `forgot_password`, `admin_club`, `admin_reports`,
-      `base_url` = `{base_url}` exactly, `{id}` template) done;
-      `[legal]` (incl. `terms_path`), `[limits]`, `[backup]` still open – §5.7.2
+      `base_url` = `{base_url}` exactly, `{id}` template) done; `[limits]`
+      (delivery concurrency, `inbox_per_minute_per_ip`, `trusted_proxies`)
+      done (P5); `[legal]` (incl. `terms_path`), `[backup]` still open – §5.7.2
 - [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
 - [ ] Graceful shutdown with workers – §5.7.1
-- [ ] Rate limiting and trusted proxies – §5.12
-- [ ] SSRF-safe HTTP client for fetches and deliveries – §5.12
+- [x] Rate limiting and trusted proxies: in-memory token bucket per client
+      IP (`[limits] inbox_per_minute_per_ip`), 10 failed signature checks per
+      10 min → 429 for 10 min, 600/min per signing domain; client IP from
+      `ConnectInfo` or `X-Forwarded-For` behind `trusted_proxies`
+      (`ratelimit.rs`, tests in `tests/ratelimit.rs`) – §5.12 (P5)
+- [x] SSRF-safe HTTP client for fetches and deliveries – §5.12 (P5)
 - [ ] Retention jobs (§5.13 table)
 - [ ] `docs/install.md` with Caddyfile and systemd unit – §5.7.4 → **AC-10**
-- [ ] Clock check at startup (warning) – §5.12
+- [x] Clock check at startup (warning) – §5.12 (P5)
+- [x] Response headers `X-Content-Type-Options: nosniff`,
+      `Referrer-Policy: no-referrer` on all backend responses – §5.12 (P5)
 - [ ] Releases: CHANGELOG, musl binaries, checksums; backups with mode `0600` – §5.7.5
 - [ ] Interop protocol run on staging (`docs/interop/`) – §5.8.1
 
